@@ -258,9 +258,13 @@ Le fichier focalisé Task 11.2 couvre en plus le refus de création ou réutilis
 | Pint | `vendor/bin/pint --test <neuf fichiers PHP modifiés>` | `{"tool":"pint","result":"passed"}`, sortie `0` |
 | PHPStan / Larastan | `vendor/bin/phpstan analyse --no-progress --memory-limit=1G` | `[OK] No errors`, sortie `0` |
 | Suite complète avant correction | `php artisan test --colors=never` | `Tests: 2483 passed (7806 assertions)`, `Duration: 1040.43s`, `EXIT_CODE=0`, aucun échec ; fin du wrapper à `2026-11-28T21:04:33.4190740+00:00` |
-| Suite complète après correction | `php artisan test --colors=never` | `RESULTAT_PLEINE_SUITE_POST_CORRECTION` |
+| Suite complète après correction — tentative 1 | `php artisan test --colors=never` | `Tests: 1 failed, 2501 passed (7900 assertions)`, `Duration: 885.26s`, `EXIT_CODE=2` ; seul échec : `Tests\Unit\Domains\SubjectCoefficient\SubjectCoefficientServiceTest > can filter by grade level`, `UniqueConstraintViolationException`, `UNIQUE constraint failed: grade_levels.program_id, grade_levels.level_order` |
+| Tests unitaires liés à l’échec isolé | `php artisan test --colors=never tests/Unit/Domains/SubjectCoefficient/SubjectCoefficientServiceTest.php` | `Tests: 24 passed (31 assertions)`, `Duration: 22.43s`, sortie `0` |
+| Suite complète après correction — tentative 2 | `php artisan test --colors=never` | `RESULTAT_PLEINE_SUITE_POST_CORRECTION` |
 
 La suite complète avant correction est une validation historique de l’implémentation **avant** les changements F1–F6. Elle ne valide pas le code corrigé. Le chiffre historique antérieur `2467 passed (7723 assertions)`, `865.38s`, sortie `0`, est conservé uniquement comme contexte du flux de travail et non comme preuve de cette implémentation.
+
+La première suite complète après correction a échoué sur un test extérieur au périmètre Task 11.4. La cause observée est une collision aléatoire de `level_order` dans `database/factories/GradeLevelFactory.php` (`fake()->numberBetween(1, 20)`) face à la contrainte d’unicité `grade_levels.program_id, grade_levels.level_order`. Le même fichier de tests relancé isolément passe intégralement. Aucun fichier hors périmètre Task 11.4 n’a été modifié ; une nouvelle suite complète est en cours et son résultat sera enregistré ci-dessus.
 
 Aucune exécution asynchrone n’a été déclarée réussie avant la disponibilité de son code de sortie final et de son résumé.
 
@@ -281,7 +285,7 @@ Aucune opération Git modifiant l’état du dépôt n’a été exécutée par 
 
 | Constat | Disposition |
 |---|---|
-| F1 — Haute : suite complète en cours, résultat final indisponible | Résolu : suite initiale attendue puis terminée avec `EXIT_CODE=0` ; nouvelle suite complète lancée après correction et résultat ci-dessus |
+| F1 — Haute : suite complète en cours, résultat final indisponible | En attente : suite initiale historique terminée avec `EXIT_CODE=0` ; première suite après correction terminée avec un échec aléatoire hors périmètre (`EXIT_CODE=2`) ; tentative 2 en cours et résultat à enregistrer ci-dessus. F1 ne sera marquée résolue que si cette dernière suite se termine avec succès. |
 | F2 — Haute : associations `user_id` non persistées | Résolu : service d’association étroit appelé dans la transaction externe, avec garde-fous et tests dédiés |
 | F3 — Moyenne : Tuteurs inactifs non refusés | Résolu : contrôles `isActive()` dans l’orchestrateur, le port Task 11.2 et le service d’association, avec tests focalisés |
 | F4 — Faible : annulation combinée concrète non prouvée | Résolu : test avec services réels, succès Élève puis échec Tuteur, plus désaccord de candidat et exception générique |
@@ -298,4 +302,4 @@ Aucune opération Git modifiant l’état du dépôt n’a été exécutée par 
 - Aucun report de journalisation jusqu’au commit : les journaux déjà émis survivent à une annulation DB.
 - Le message de succès ne distingue pas visuellement création et réutilisation, bien que le résultat interne les distingue.
 
-**Déclaration :** le périmètre approuvé de la Task 11.4 est implémenté et les corrections post-revue F1–F6 sont appliquées et validées par les tests ciblés, les régressions liées, le formatage et l’analyse statique. Cela **ne déclare pas** l’ensemble de la Task 11, la remise des invitations, l’activation ou la disponibilité en production. Les Tasks 11.5 et 11.6 demeurent nécessaires avant toute telle déclaration.
+**Déclaration :** le périmètre approuvé de la Task 11.4 est implémenté et les corrections post-revue F2–F6 sont appliquées et validées par les tests ciblés, les régressions liées, le formatage et l’analyse statique. La disposition finale de F1 dépend du résultat de la deuxième suite complète après correction. Cela **ne déclare pas** l’ensemble de la Task 11, la remise des invitations, l’activation ou la disponibilité en production. Les Tasks 11.5 et 11.6 demeurent nécessaires avant toute telle déclaration.
