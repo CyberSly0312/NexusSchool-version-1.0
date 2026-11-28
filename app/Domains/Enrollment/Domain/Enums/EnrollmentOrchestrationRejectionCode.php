@@ -18,5 +18,6 @@ enum EnrollmentOrchestrationRejectionCode: string
     case EnrollmentSchoolMismatch = 'ENROLLMENT_SCHOOL_MISMATCH';
     case StudentSchoolMismatch = 'STUDENT_SCHOOL_MISMATCH';
     case GuardianSchoolMismatch = 'GUARDIAN_SCHOOL_MISMATCH';
+    case GuardianInactive = 'GUARDIAN_INACTIVE';
     case AccountProvisioningFailed = 'ACCOUNT_PROVISIONING_FAILED';
 }

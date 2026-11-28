@@ -10,10 +10,13 @@ use App\Domains\Enrollment\Application\DTOs\StudentAccountRequest;
 use App\Domains\Enrollment\Application\Services\EnrollmentOrchestrationService;
 use App\Domains\Enrollment\Domain\Enums\EnrollmentOrchestrationOutcome;
 use App\Domains\Enrollment\Infrastructure\Models\Enrollment;
+use App\Domains\Guardian\Domain\Enums\GuardianStatus;
 use App\Domains\Guardian\Infrastructure\Models\Guardian;
 use App\Domains\Guardian\Infrastructure\Models\StudentGuardianRelationship;
 use App\Domains\Student\Infrastructure\Models\Student;
 use App\Domains\System\Enums\AuditAction;
+use App\Domains\System\Events\AuditRecorded;
+use App\Domains\System\Listeners\AnalyticsCollector as SystemAnalyticsCollector;
 use App\Domains\User\DTOs\EnrollmentProvisioningRequest;
 use App\Domains\User\DTOs\EnrollmentProvisioningResult;
 use App\Domains\User\DTOs\ParentPortalAccessRequest;
@@ -27,6 +30,9 @@ use App\Models\AuditLog;
 use App\Models\User;
 use App\Models\UserInvitation;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -465,6 +471,186 @@ test('a student account request for a student from another school is blocked', f
         ->and(Enrollment::query()->count())->toBe(0);
 });
 
+test('an inactive guardian is rejected before enrollment or provisioning', function (): void {
+    $schoolId = makeTenant();
+    task114Actor($schoolId);
+    $student = task114Student($schoolId);
+    $guardian = task114Guardian($schoolId);
+    $guardian->forceFill([
+        'status' => GuardianStatus::Archived,
+        'deleted_at' => null,
+    ])->save();
+    $provisioner = Mockery::mock(EnrollmentAccountProvisioner::class);
+    $provisioner->shouldNotReceive('provision');
+
+    $result = task114Service($provisioner)->execute(
+        task114Command($schoolId, $student, null, task114GuardianRequest($guardian)),
+    );
+
+    expect($result->succeeded())->toBeFalse()
+        ->and($result->reasonCodes)->toContain('GUARDIAN_INACTIVE')
+        ->and(Enrollment::query()->count())->toBe(0)
+        ->and($guardian->fresh()->user_id)->toBeNull();
+});
+
+test('a soft-deleted guardian is rejected before enrollment or provisioning', function (): void {
+    $schoolId = makeTenant();
+    task114Actor($schoolId);
+    $student = task114Student($schoolId);
+    $guardian = task114Guardian($schoolId);
+    $guardian->delete();
+    $provisioner = Mockery::mock(EnrollmentAccountProvisioner::class);
+    $provisioner->shouldNotReceive('provision');
+
+    $result = task114Service($provisioner)->execute(
+        task114Command($schoolId, $student, null, task114GuardianRequest($guardian)),
+    );
+
+    expect($result->succeeded())->toBeFalse()
+        ->and($result->reasonCodes)->toContain('GUARDIAN_SCHOOL_MISMATCH')
+        ->and(Enrollment::query()->count())->toBe(0)
+        ->and(Guardian::withTrashed()->whereKey($guardian->getKey())->firstOrFail()->user_id)->toBeNull();
+});
+
+test('a candidate mismatch is mapped to the identity conflict outcome and rolls back', function (): void {
+    $schoolId = makeTenant();
+    task114Actor($schoolId);
+    $student = task114Student($schoolId);
+    $provisioner = Mockery::mock(EnrollmentAccountProvisioner::class);
+    $provisioner->shouldReceive('provision')
+        ->once()
+        ->andThrow(EnrollmentProvisioningException::for(
+            EnrollmentProvisioningRejectionCode::IdentityCandidateMismatch,
+            'Le candidat ne correspond pas à l’identité demandée.',
+        ));
+
+    $result = task114Service($provisioner)->execute(
+        task114Command($schoolId, $student, task114StudentRequest($student)),
+    );
+
+    expect($result->outcome)->toBe(EnrollmentOrchestrationOutcome::IdentityConflict)
+        ->and($result->reasonCodes)->toContain('IDENTITY_CANDIDATE_MISMATCH')
+        ->and($result->enrollment)->toBeNull()
+        ->and(Enrollment::query()->count())->toBe(0)
+        ->and($student->fresh()->user_id)->toBeNull()
+        ->and(task114AuditForOutcome('IDENTITY_CONFLICT'))->not->toBeNull();
+});
+
+test('an unexpected provisioning exception is audited after rollback and rethrown', function (): void {
+    $schoolId = makeTenant();
+    task114Actor($schoolId);
+    $student = task114Student($schoolId);
+    $provisioner = Mockery::mock(EnrollmentAccountProvisioner::class);
+    $provisioner->shouldReceive('provision')
+        ->once()
+        ->andThrow(new RuntimeException('panne inattendue de test'));
+
+    $thrown = null;
+
+    try {
+        task114Service($provisioner)->execute(
+            task114Command($schoolId, $student, task114StudentRequest($student)),
+        );
+    } catch (RuntimeException $exception) {
+        $thrown = $exception;
+    }
+
+    expect($thrown)->not->toBeNull()
+        ->and($thrown->getMessage())->toBe('panne inattendue de test')
+        ->and(Enrollment::query()->count())->toBe(0)
+        ->and($student->fresh()->user_id)->toBeNull()
+        ->and(task114AuditForOutcome('PROVISIONING_BLOCKED'))->not->toBeNull()
+        ->and((string) json_encode(task114AuditForOutcome('PROVISIONING_BLOCKED')?->new_values ?? []))
+            ->toContain('ACCOUNT_PROVISIONING_FAILED');
+});
+
+test('a real student success followed by a real guardian failure rolls back every write and emits safe logs', function (): void {
+    $schoolId = makeTenant();
+    task114Actor($schoolId);
+    Role::firstOrCreate(['name' => 'student', 'guard_name' => 'web']);
+    Role::firstOrCreate(['name' => 'parent', 'guard_name' => 'web']);
+    $student = task114Student($schoolId, 'rb');
+    $guardian = task114Guardian($schoolId, 'rb');
+
+    Event::listen(AuditRecorded::class, SystemAnalyticsCollector::class);
+    $logs = [];
+    Log::shouldReceive('info')->andReturnUsing(function (...$arguments) use (&$logs): void {
+        $logs[] = $arguments;
+    });
+
+    $observed = new stdClass();
+    $observed->studentResult = null;
+    $provisioner = new class (new EnrollmentLinkedAccountProvisioningService(), $observed) implements EnrollmentAccountProvisioner {
+        public function __construct(
+            private readonly EnrollmentAccountProvisioner $inner,
+            private readonly stdClass $observed,
+        ) {
+        }
+
+        public function provision(EnrollmentProvisioningRequest $request): EnrollmentProvisioningResult
+        {
+            $result = $this->inner->provision($request);
+
+            if ($request->kind === EnrollmentProvisioningKind::Student) {
+                $this->observed->studentResult = $result;
+            }
+
+            return $result;
+        }
+    };
+
+    $result = task114Service($provisioner)->execute(
+        task114Command(
+            $schoolId,
+            $student,
+            task114StudentRequest($student),
+            task114GuardianRequest($guardian),
+        ),
+    );
+
+    expect($result->succeeded())->toBeFalse()
+        ->and($result->reasonCodes)->toContain('GUARDIAN_NOT_ENROLLMENT_LINKED')
+        ->and($observed->studentResult)->not->toBeNull();
+
+    /** @var EnrollmentProvisioningResult $studentResult */
+    $studentResult = $observed->studentResult;
+    $studentUserId = (string) $studentResult->user->getKey();
+
+    expect(Enrollment::query()->count())->toBe(0)
+        ->and(User::withTrashed()->whereKey($studentUserId)->exists())->toBeFalse()
+        ->and(DB::table('model_has_roles')
+            ->where('model_type', User::class)
+            ->where('model_id', $studentUserId)
+            ->exists())->toBeFalse()
+        ->and(Student::withTrashed()->whereKey($student->getKey())->value('user_id'))->toBeNull()
+        ->and(Guardian::withTrashed()->whereKey($guardian->getKey())->value('user_id'))->toBeNull()
+        ->and(UserInvitation::query()->where('user_id', $studentUserId)->exists())->toBeFalse()
+        ->and(AuditLog::query()
+            ->where('action', AuditAction::Provisioned->value)
+            ->where('auditable_id', $studentUserId)
+            ->exists())->toBeFalse()
+        ->and(task114AuditForOutcome('ACCOUNT_CREATED'))->toBeNull()
+        ->and(task114AuditForOutcome('PROVISIONING_BLOCKED'))->not->toBeNull();
+
+    $analytics = array_values(array_filter(
+        $logs,
+        static fn (array $call): bool => str_contains((string) ($call[0] ?? ''), 'System Analytics'),
+    ));
+    $serializedLogs = json_encode($analytics);
+
+    expect($analytics)->not->toBeEmpty()
+        ->and($serializedLogs)->not->toContain((string) $student->getAttribute('email'))
+        ->and($serializedLogs)->not->toContain((string) $guardian->getAttribute('email'))
+        ->and($serializedLogs)->not->toContain((string) $student->getAttribute('phone_number'))
+        ->and($serializedLogs)->not->toContain((string) $guardian->getAttribute('phone_number'))
+        ->and($serializedLogs)->not->toContain((string) $student->getAttribute('first_name'))
+        ->and($serializedLogs)->not->toContain((string) $guardian->getAttribute('first_name'))
+        ->and($serializedLogs)->not->toContain('token')
+        ->and($serializedLogs)->not->toContain('password')
+        ->and($serializedLogs)->not->toContain('mot_de_passe')
+        ->and($serializedLogs)->not->toContain('http');
+});
+
 test('the concrete task 11.2 port provisions both explicit requests atomically', function (): void {
     $schoolId = makeTenant();
     $actor = task114Actor($schoolId);
@@ -490,6 +676,9 @@ test('the concrete task 11.2 port provisions both explicit requests atomically',
         ->and(UserInvitation::query()->where('school_id', $schoolId)->count())->toBe(2)
         ->and(User::query()->where('school_id', $schoolId)->count())->toBe(3)
         ->and(User::query()->whereKey($actor->getKey())->exists())->toBeTrue()
+        ->and($student->fresh()->user_id)->not->toBeNull()
+        ->and($guardian->fresh()->user_id)->not->toBeNull()
+        ->and(StudentGuardianRelationship::query()->count())->toBe(1)
         ->and(task114AuditForOutcome('ACCOUNT_CREATED'))->not->toBeNull();
 
     $auditJson = json_encode(task114AuditForOutcome('ACCOUNT_CREATED')?->new_values ?? []);

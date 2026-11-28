@@ -41,6 +41,7 @@ final class EnrollmentOrchestrationService
         private readonly EnrollmentService $enrollments,
         private readonly EnrollmentAccountProvisioner $provisioner,
         private readonly AuditService $audit,
+        private readonly EnrollmentIdentityAssociationService $associations = new EnrollmentIdentityAssociationService(),
     ) {
     }
 
@@ -141,6 +142,15 @@ final class EnrollmentOrchestrationService
                     $tenant,
                 );
             }
+
+            if (! $guardian->isActive()) {
+                return $this->reject(
+                    EnrollmentOrchestrationRejectionCode::GuardianInactive,
+                    $command,
+                    $persistedActor,
+                    $tenant,
+                );
+            }
         }
 
         try {
@@ -154,7 +164,7 @@ final class EnrollmentOrchestrationService
                 $provisioningResults = [];
 
                 if ($command->studentAccount !== null) {
-                    $provisioningResults[] = $this->provisioner->provision(
+                    $studentResult = $this->provisioner->provision(
                         EnrollmentProvisioningRequest::forStudent(
                             schoolId: $tenantId,
                             enrollmentId: (string) $enrollment->getKey(),
@@ -167,10 +177,13 @@ final class EnrollmentOrchestrationService
                             phone: $command->studentAccount->phone,
                         ),
                     );
+
+                    $provisioningResults[] = $studentResult;
+                    $this->associateStudentAccount($command, $tenantId, $studentResult->user);
                 }
 
                 if ($command->guardianAccount !== null) {
-                    $provisioningResults[] = $this->provisioner->provision(
+                    $guardianResult = $this->provisioner->provision(
                         EnrollmentProvisioningRequest::forParent(
                             schoolId: $tenantId,
                             enrollmentId: (string) $enrollment->getKey(),
@@ -183,6 +196,9 @@ final class EnrollmentOrchestrationService
                             phone: $command->guardianAccount->phone,
                         ),
                     );
+
+                    $provisioningResults[] = $guardianResult;
+                    $this->associateGuardianAccount($command, $tenantId, $guardianResult->user);
                 }
 
                 $result = new EnrollmentOrchestrationResult(
@@ -228,6 +244,81 @@ final class EnrollmentOrchestrationService
 
             throw $exception;
         }
+    }
+
+    private function associateStudentAccount(
+        EnrollmentOrchestrationCommand $command,
+        string $schoolId,
+        User $user,
+    ): void {
+        /** @var Student|null $student */
+        $student = Student::query()
+            ->forSchool($schoolId)
+            ->whereKey($command->enrollment->studentId)
+            ->lockForUpdate()
+            ->first();
+
+        if (! $student instanceof Student || $student->trashed()) {
+            throw EnrollmentProvisioningException::for(
+                EnrollmentProvisioningRejectionCode::EnrollmentMismatch,
+                'L’élève associé à cette inscription n’est pas disponible.',
+            );
+        }
+
+        $this->associations->associateStudentAccount($student, $this->lockedUser($user, $schoolId), $schoolId);
+    }
+
+    private function associateGuardianAccount(
+        EnrollmentOrchestrationCommand $command,
+        string $schoolId,
+        User $user,
+    ): void {
+        if ($command->guardianAccount === null) {
+            return;
+        }
+
+        /** @var Guardian|null $guardian */
+        $guardian = Guardian::query()
+            ->forSchool($schoolId)
+            ->whereKey($command->guardianAccount->guardianId())
+            ->lockForUpdate()
+            ->first();
+
+        if (! $guardian instanceof Guardian || $guardian->trashed()) {
+            throw EnrollmentProvisioningException::for(
+                EnrollmentProvisioningRejectionCode::EnrollmentMismatch,
+                'Le tuteur sélectionné n’est pas disponible.',
+            );
+        }
+
+        if (! $guardian->isActive()) {
+            throw EnrollmentProvisioningException::for(
+                EnrollmentProvisioningRejectionCode::GuardianInactive,
+                'Le tuteur sélectionné n’est pas actif.',
+            );
+        }
+
+        $this->associations->associateGuardianAccount($guardian, $this->lockedUser($user, $schoolId), $schoolId);
+    }
+
+    private function lockedUser(User $user, string $schoolId): User
+    {
+        /** @var User|null $fresh */
+        $fresh = User::query()
+            ->whereKey($user->getKey())
+            ->lockForUpdate()
+            ->first();
+
+        if (! $fresh instanceof User
+            || $fresh->trashed()
+            || (string) $fresh->getAttribute('school_id') !== $schoolId) {
+            throw EnrollmentProvisioningException::for(
+                EnrollmentProvisioningRejectionCode::EnrollmentMismatch,
+                'Le compte associé n’appartient pas à cet établissement.',
+            );
+        }
+
+        return $fresh;
     }
 
     private function reject(

@@ -301,6 +301,13 @@ final class EnrollmentLinkedAccountProvisioningService implements EnrollmentAcco
             );
         }
 
+        if (! $guardian->isActive()) {
+            throw EnrollmentProvisioningException::for(
+                EnrollmentProvisioningRejectionCode::GuardianInactive,
+                'Le tuteur sélectionné n’est pas actif.',
+            );
+        }
+
         $durableRelationship = StudentGuardianRelationship::query()
             ->forSchool($schoolId)
             ->where('student_id', $student->getKey())

@@ -3,10 +3,15 @@
 declare(strict_types=1);
 
 use App\Domains\Enrollment\Application\Contracts\EnrollmentAccountProvisioner;
+use App\Domains\Enrollment\Application\Services\EnrollmentIdentityAssociationService;
 use App\Domains\Enrollment\Application\Services\EnrollmentOrchestrationService;
 use App\Domains\Enrollment\Domain\Enums\EnrollmentOrchestrationOutcome;
 use App\Domains\Enrollment\Domain\Enums\EnrollmentOrchestrationRejectionCode;
 use App\Domains\Enrollment\Domain\Enums\EnrollmentStatus;
+use App\Domains\Guardian\Application\Services\GuardianChildAccessService;
+use App\Domains\Guardian\Application\Services\GuardianLinkProvenance;
+use App\Domains\Guardian\Application\Services\GuardianRelationshipVerificationService;
+use App\Domains\Guardian\Infrastructure\Models\StudentGuardianRelationship;
 use App\Domains\User\Services\EnrollmentLinkedAccountProvisioningService;
 
 arch('enrollment domain exposes its canonical entry points')
@@ -70,6 +75,15 @@ arch('task 11.4 orchestration enums live in the domain layer')
 arch('the account provisioning port has one concrete implementation')
     ->expect(EnrollmentLinkedAccountProvisioningService::class)
     ->toImplement(EnrollmentAccountProvisioner::class);
+
+arch('identity association never creates, verifies or authorizes guardian relationships')
+    ->expect(EnrollmentIdentityAssociationService::class)
+    ->not->toUse([
+        StudentGuardianRelationship::class,
+        GuardianChildAccessService::class,
+        GuardianRelationshipVerificationService::class,
+        GuardianLinkProvenance::class,
+    ]);
 
 arch('orchestration stays out of the canonical action, observers, models and events')
     ->expect([

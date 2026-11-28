@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Domains\Enrollment\Domain\Enums\EnrollmentStatus;
 use App\Domains\Enrollment\Infrastructure\Models\Enrollment;
+use App\Domains\Guardian\Domain\Enums\GuardianStatus;
 use App\Domains\Guardian\Infrastructure\Models\Guardian;
 use App\Domains\Guardian\Infrastructure\Models\StudentGuardianRelationship;
 use App\Domains\IdentityMatching\Application\DTOs\IdentityMatchRequest;
@@ -504,6 +505,67 @@ test('a guardian invitation targets only the explicitly selected guardian and le
         ->and((string) $other->fresh()->user_id)->toBe('')
         ->and(StudentGuardianRelationship::query()->where('school_id', $schoolId)->count())->toBe($relationshipCount)
         ->and(UserInvitation::query()->where('school_id', $schoolId)->count())->toBe(1);
+});
+
+test('inactive or soft-deleted guardians cannot create or reuse a portal account', function (
+    string $state,
+    EnrollmentProvisioningRejectionCode $expectedCode,
+): void {
+    $schoolId = task112Tenant();
+    task112Initialize($schoolId);
+    $actor = task112Actor($schoolId);
+    $student = task112Student($schoolId);
+    $enrollment = task112Enrollment($schoolId, $student);
+    $guardian = task112Guardian($schoolId);
+    task112Relationship($schoolId, $student, $guardian);
+
+    if ($state === 'inactive') {
+        $guardian->forceFill([
+            'status' => GuardianStatus::Archived,
+            'deleted_at' => null,
+        ])->save();
+    } else {
+        $guardian->delete();
+    }
+
+    task112ExpectRejection(
+        fn () => task112Service()->provision(
+            task112ParentRequest($schoolId, $enrollment, $actor, $guardian),
+        ),
+        $expectedCode,
+    );
+
+    /** @var Guardian $freshGuardian */
+    $freshGuardian = Guardian::withTrashed()->whereKey($guardian->getKey())->firstOrFail();
+
+    expect($freshGuardian->user_id)->toBeNull()
+        ->and(User::query()->where('school_id', $schoolId)->count())->toBe(1)
+        ->and(UserInvitation::query()->where('school_id', $schoolId)->count())->toBe(0);
+})->with([
+    'inactive' => ['inactive', EnrollmentProvisioningRejectionCode::GuardianInactive],
+    'soft-deleted' => ['soft-deleted', EnrollmentProvisioningRejectionCode::GuardianNotSelected],
+]);
+
+test('a cross-school guardian cannot create or reuse a portal account', function (): void {
+    $schoolId = task112Tenant('Own Guardian School');
+    $foreignSchoolId = task112Tenant('Foreign Guardian School');
+    task112Initialize($schoolId);
+    $actor = task112Actor($schoolId);
+    $student = task112Student($schoolId);
+    $enrollment = task112Enrollment($schoolId, $student);
+    $guardian = task112Guardian($foreignSchoolId, 'foreign');
+    task112Relationship($foreignSchoolId, $student, $guardian);
+
+    task112ExpectRejection(
+        fn () => task112Service()->provision(
+            task112ParentRequest($schoolId, $enrollment, $actor, $guardian),
+        ),
+        EnrollmentProvisioningRejectionCode::GuardianNotSelected,
+    );
+
+    expect($guardian->fresh()->user_id)->toBeNull()
+        ->and(User::query()->where('school_id', $schoolId)->count())->toBe(1)
+        ->and(UserInvitation::query()->where('school_id', $schoolId)->count())->toBe(0);
 });
 
 test('embedded guardian references are never promoted to guardian, user or durable links', function (): void {

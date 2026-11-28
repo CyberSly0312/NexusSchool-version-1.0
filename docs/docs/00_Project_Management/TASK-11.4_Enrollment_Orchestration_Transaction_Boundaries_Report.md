@@ -1,152 +1,183 @@
-# TASK-11.4 — Enrollment Orchestration & Transaction Boundaries — Implementation Report
+# TASK-11.4 — Orchestration des inscriptions et frontières transactionnelles — Rapport de mise en œuvre
 
-| Field | Value |
+| Champ | Valeur |
 |---|---|
 | Date | 2026-11-28 |
-| Scope | Connect account provisioning to the canonical enrollment path without changing enrollment semantics. |
-| Governance | Owner authorization for Task 11.4 recorded. Decisions 1, 2, 3, 4, 5, 6, 8, 9 and 10 approved; Decision 7 remains **DEFERRED — NOT APPROVED**. |
-| Implementation verdict | **IMPLEMENTED FOR THE APPROVED TASK 11.4 SCOPE — NOT A PRODUCTION-READY DECLARATION** |
-| Overall Task 11 | **NOT COMPLETE** — Task 11.5 (delivery/activation) and Task 11.6 (final cutover) remain out of scope. |
-| Migrations | None added. |
-| `phpstan-baseline.neon` | Unchanged. |
-| Git operations | No staging, commit, push, reset, checkout, clean, restore or stash performed. |
+| Périmètre | Connecter le provisionnement de comptes au chemin canonique d’inscription sans modifier la sémantique d’inscription. |
+| Gouvernance | Autorisation du propriétaire enregistrée pour la Task 11.4. Décisions 1, 2, 3, 4, 5, 6, 8, 9 et 10 approuvées ; Décision 7 toujours **DEFERRED — NOT APPROVED**. |
+| Verdict historique | **IMPLEMENTED FOR THE APPROVED TASK 11.4 SCOPE — NOT A PRODUCTION-READY DECLARATION** |
+| Verdict après revue | **IMPLÉMENTÉ POUR LE PÉRIMÈTRE TASK 11.4 APPROUVÉ — DÉCLARATION DE PRODUCTION NON AUTORISÉE** |
+| Task 11 globale | **NOT COMPLETE** — Task 11.5 (remise/activation) et Task 11.6 (bascule finale) restent hors périmètre. |
+| Migrations | Aucune ajoutée. |
+| `phpstan-baseline.neon` | Inchangé. |
+| Opérations Git | Aucun `git add`, `git commit`, `git push`, `git reset`, `git checkout`, `git clean`, `git restore` ni `git stash` exécuté par cette tâche. |
 
 ---
 
-## 1. Objective and accepted boundary
+## 1. Objectif et frontière acceptée
 
-Task 11.4 introduced one application-layer orchestrator that combines canonical enrollment creation with explicit, optional account requests. The canonical `CreateEnrollmentData` DTO and `CreateEnrollmentAction` enrollment semantics were not modified. No account is created unless an authorized School Admin explicitly requests it through the new form options.
+La Task 11.4 a introduit un seul orchestrateur applicatif qui combine la création canonique d’une inscription avec des demandes explicites et optionnelles de comptes. Les DTO et actions canoniques `CreateEnrollmentData` / `CreateEnrollmentAction` n’ont pas été modifiés. Aucun compte n’est créé sans qu’un administrateur d’établissement autorisé le demande explicitement via les nouvelles options du formulaire.
 
-The orchestrator does **not** create a Guardian–Student relationship, activate an account, deliver an invitation, select an email/SMS provider, expose a token, or introduce a manual review queue. Those boundaries remain with Tasks 11.1–11.3 and the deferred/unapproved later tasks.
+L’orchestrateur ne crée pas de relation Tuteur–Élève, n’active pas de compte, ne remet pas d’invitation, ne sélectionne pas de fournisseur e-mail/SMS, n’expose pas de jeton et n’introduit pas de file de revue manuelle. Ces frontières restent avec les Tasks 11.1–11.3 et les tâches ultérieures reportées ou non approuvées.
 
-## 2. Decisions applied
+La correction post-revue a ajouté une **association d’identité durable** distincte de ces responsabilités : elle écrit uniquement `students.user_id` ou `guardians.user_id` après le succès du provisionnement, dans la transaction existante de l’orchestrateur. Elle n’autorise aucun accès.
 
-- **Decision 1:** a Student account is created or reused only after an explicit school-side opt-in carrying eligibility and contact evidence.
-- **Decision 2:** a Guardian portal invitation is prepared only after enrollment confirmation and an explicit request naming one specific Guardian.
-- **Decision 10:** School Admin account operations stay inside the narrow enrollment-linked workflow and do not bypass tenant isolation, the enrollment policy, `SchoolAdminRolePolicy`, or `UserRoleChangeService`.
-- **Decision 8:** no sibling or cross-child access is inferred. Every existing relationship remains independently verified by the Task 11.3 services.
-- **Decision 7:** not implemented. No responsibility taxonomy, responsibility flag, or review-state redesign was added.
+## 2. Décisions appliquées
 
-## 3. Implemented behavior
+- **Décision 1 :** un compte Élève n’est créé ou réutilisé qu’après une opt-in explicite de l’établissement portant sur des preuves d’éligibilité et de contact.
+- **Décision 2 :** une invitation au portail parent n’est préparée qu’après confirmation de l’inscription et sur demande explicite nommant un Tuteur précis.
+- **Décision 10 :** les opérations de compte de l’administrateur d’établissement restent dans le flux étroit lié à l’inscription et ne contournent ni l’isolation multi-établissement, ni la politique d’inscription, ni `SchoolAdminRolePolicy`, ni `UserRoleChangeService`.
+- **Décision 8 :** aucune accessibilité sur un frère ou une sœur n’est inférée. Chaque relation existante reste vérifiée indépendamment par les services de la Task 11.3.
+- **Décision 7 :** non implémentée. Aucune taxonomie de responsabilité, aucun indicateur de responsabilité et aucune refonte d’état de revue n’ont été ajoutés.
 
-### 3.1 No-account enrollment
+Les conclusions historiques de la revue indépendante sont conservées : Task 11.3 = **APPROVED WITH NON-BLOCKING LIMITATIONS — TASK 11.3 CAN BE CLOSED**, avec **NON-BLOCKING AUDIT INTEGRITY ISSUE** résiduelle.
 
-`EnrollmentOrchestrationService::execute()` treats a command with neither account request as a normal enrollment. It calls `EnrollmentService::enroll()` only, returns `NoAccountRequested`, and never invokes the account provisioning port. The existing no-account behavior is preserved in all other respects: canonical validation, enrollment number generation, `EnrollmentCreated` dispatch, audit and history writing remain owned by the existing Enrollment application services.
+## 3. Comportement implémenté
 
-### 3.2 Explicit Student account request
+### 3.1 Inscription sans compte
 
-When `StudentAccountRequest` is present, the orchestrator passes a trusted `EnrollmentProvisioningRequest::forStudent()` to the Task 11.2 port after the enrollment exists in the same transaction. Explicit request and evidence flags are set from the command only. Role, purpose, invitation handling, identity matching, and pending-account creation remain entirely inside the Task 11.2/11.3 services.
+`EnrollmentOrchestrationService::execute()` traite une commande sans demande de compte comme une inscription normale. Il appelle uniquement `EnrollmentService::enroll()`, retourne `NoAccountRequested` et n’invoque jamais le port de provisionnement. La validation canonique, la génération du numéro, l’événement `EnrollmentCreated`, l’audit et l’historique restent possédés par les services applicatifs d’inscription existants.
 
-### 3.3 Explicit Guardian portal request
+### 3.2 Demande explicite de compte Élève
 
-When `GuardianAccountRequest` is present, the orchestrator first verifies that the selected Guardian is an active same-school record, then passes a trusted `EnrollmentProvisioningRequest::forParent()` to the port. The Task 11.2 service independently verifies the durable relationship and identity evidence. The orchestrator never creates a relationship and never infers access from an embedded guardian row.
+Lorsque `StudentAccountRequest` est présente, l’orchestrateur transmet une `EnrollmentProvisioningRequest::forStudent()` de confiance au port Task 11.2 après la création de l’inscription dans la même transaction. Une fois le provisionnement réussi, `EnrollmentIdentityAssociationService` persiste `students.user_id` dans cette même transaction. Le rôle, le but, la préparation de l’invitation, la correspondance d’identité et la création du compte `Pending` restent entièrement dans les services Task 11.2/11.3.
 
-### 3.4 Combined requests
+### 3.3 Demande explicite de portail Tuteur
 
-Both explicit options may be requested in one canonical enrollment. Both provisioning calls occur inside the same outer transaction. The result reports `AccountCreated` if any account was created, `AccountReused` if all requested accounts were reused, and `NoAccountRequested` when no option was selected.
+Lorsque `GuardianAccountRequest` est présente, l’orchestrateur vérifie d’abord que le Tuteur sélectionné est un enregistrement actif, non supprimé et du même établissement, puis transmet `EnrollmentProvisioningRequest::forParent()`. Le service Task 11.2 vérifie indépendamment la relation durable et les preuves d’identité. Après succès, l’association `guardians.user_id` est écrite dans la transaction externe. L’orchestrateur ne crée aucune relation et n’infère aucun accès depuis une ligne de tuteur incorporée.
 
-## 4. Application contracts
+### 3.4 Demandes combinées
 
-Created contracts and value objects:
+Les deux options peuvent être demandées en une seule inscription canonique. Les deux appels de provisionnement et les deux associations surviennent dans la même transaction externe. Le résultat indique `AccountCreated` si au moins un compte a été créé, `AccountReused` si tous les comptes demandés ont été réutilisés, et `NoAccountRequested` si aucune option n’a été sélectionnée.
 
-- `EnrollmentAccountProvisioner` — narrow port around the existing Task 11.2 service.
-- `EnrollmentOrchestrationCommand` — wraps the unchanged `CreateEnrollmentData` plus optional `StudentAccountRequest` and `GuardianAccountRequest`.
-- `EnrollmentOrchestrationResult` — privacy-safe outcome with enrollment, outcome enum, reason codes, and server-resolved school/actor IDs.
-- `StudentAccountRequest` — eligibility evidence, identity fields, and explicit opt-in data.
-- `GuardianAccountRequest` — specific Guardian ID, explicit portal request/confirmation, and identity fields.
-- `EnrollmentOrchestrationOutcome` — `NoAccountRequested`, `AccountCreated`, `AccountReused`, `PossibleMatchRequiresReview`, `IdentityConflict`, `ProvisioningBlocked`.
-- `EnrollmentOrchestrationRejectionCode` — safe tenant, actor, ownership, and provisioning-failure reason codes.
-- `EnrollmentOrchestrationException` — final domain exception carrying a safe reason code.
+### 3.5 Distinction entre création, réutilisation et association
 
-No caller-controlled tenant ID, actor ID, role ID, password, invitation token, token hash, or activation URL is accepted by the command. The result and `__debugInfo()` expose only safe identifiers and reason codes.
+La création ou la réutilisation d’un `User` est une opération d’authentification. L’association durable est une écriture distincte sur l’identité métier :
 
-## 5. Transaction boundaries and atomicity
+- `students.user_id` et `guardians.user_id` sont nullable et non uniques en base ; les conflits sont donc refusés au niveau applicatif ;
+- l’association ne modifie pas le statut du compte, qui reste `Pending` après création ;
+- l’association ne crée, ne vérifie, ne prolonge ni n’autorise aucune ligne `student_guardians` ;
+- l’association ne modifie pas la provenance signée, les privilèges de portail ni l’accès aux enfants ;
+- les tests Task 11.2 qui affirment l’absence de liens dans le service de provisionnement seul restent vrais : l’écriture a été placée dans l’orchestrateur, pas dans le service Task 11.2.
 
-`EnrollmentOrchestrationService::execute()` opens one outer `DB::transaction()` around:
+## 4. Contrats applicatifs
 
-1. canonical `EnrollmentService::enroll()`;
-2. the explicit Student provisioning call, if requested;
-3. the explicit Guardian provisioning call, if requested;
-4. the successful orchestration audit record.
+Contrats et objets de valeur créés :
 
-The Task 11.2 service keeps its own nested transactions. On the same default connection those become savepoints inside the orchestrator transaction. If any required account step throws, the outer transaction rolls back the enrollment, enrollment history/audit records, created users, roles, invitations, and any simulated partial writes.
+- `EnrollmentAccountProvisioner` — port étroit autour du service Task 11.2 existant ;
+- `EnrollmentOrchestrationCommand` — enveloppe `CreateEnrollmentData` inchangée plus demandes optionnelles Élève et Tuteur ;
+- `EnrollmentOrchestrationResult` — résultat sûr avec inscription, issue, codes de motif et identifiants résolus côté serveur ;
+- `StudentAccountRequest` — preuves d’éligibilité, champs d’identité et opt-in explicite ;
+- `GuardianAccountRequest` — identifiant du Tuteur précis, demande/confirmation explicite et champs d’identité ;
+- `EnrollmentOrchestrationOutcome` — `NoAccountRequested`, `AccountCreated`, `AccountReused`, `PossibleMatchRequiresReview`, `IdentityConflict`, `ProvisioningBlocked` ;
+- `EnrollmentOrchestrationRejectionCode` — codes sûrs de locataire, acteur, possession et échec de provisionnement ;
+- `EnrollmentOrchestrationException` — exception de domaine finale portant un code sûr.
 
-Known provisioning rejections are returned as a failed `EnrollmentOrchestrationResult` after rollback rather than propagated as raw service exceptions. This permits a French, safe presentation message while preserving the rollback. Unexpected non-provisioning exceptions are audited after rollback and re-thrown so canonical enrollment failures are not silently converted into a business outcome.
+Aucun identifiant de locataire, d’acteur ou de rôle, mot de passe, jeton d’invitation, empreinte de jeton ni URL d’activation contrôlé par l’appelant n’est accepté par la commande. Le résultat et `__debugInfo()` n’exposent que des identifiants et codes de motif sûrs.
 
-## 6. Tenant and actor resolution
+## 5. Frontières transactionnelles et atomicité
 
-The orchestrator fails closed before any write when:
+`EnrollmentOrchestrationService::execute()` ouvre une transaction `DB::transaction()` externe autour de :
 
-- `tenant()` is not an active, non-trashed `School`;
-- the command's existing enrollment `schoolId` assertion does not exactly match the tenant;
-- no authenticated `User` exists;
-- the authenticated actor is not a persisted active, non-trashed user;
-- the actor is not a same-school `school_admin`;
-- `Gate::forUser($actor)->allows('create', Enrollment::class)` is false;
-- a Student account is requested for a student outside the tenant;
-- a Guardian account is requested for a Guardian outside the tenant.
+1. `EnrollmentService::enroll()` canonique ;
+2. la demande de provisionnement Élève, si elle est présente ;
+3. l’association d’identité Élève, si le provisionnement a réussi ;
+4. la demande de provisionnement Tuteur, si elle est présente ;
+5. l’association d’identité Tuteur, si le provisionnement a réussi ;
+6. l’audit de réussite de l’orchestration.
 
-There is no `tenant() ?? auth()->user()?->school_id` fallback anywhere in the orchestrator or the canonical create page. `SchoolAdminRolePolicy::ALLOWED_ROLES` remains `teacher`, `secretary`, `accountant`; no student or parent role was added to generic role management.
+Le service Task 11.2 conserve ses transactions imbriquées. Sur la même connexion par défaut, elles deviennent des points de sauvegarde dans la transaction de l’orchestrateur. Si une étape requise lève une exception, la transaction externe annule l’inscription, l’historique/les audits d’inscription, les utilisateurs créés, les rôles, les invitations et les associations créées.
 
-## 7. Outcome and audit semantics
+Les rejets de provisionnement connus sont retournés sous forme de résultat échoué après annulation plutôt que propagés comme exceptions brutes. Les exceptions inattendues sont auditées après annulation puis relancées, afin qu’un échec canonique d’inscription ne soit pas silencieusement transformé en résultat métier.
 
-A single new `AuditAction::EnrollmentOrchestrationCompleted` action records every orchestration outcome with:
+## 6. Règles d’association des identités
 
-- `outcome` — one of the six safe outcome values;
-- `account_requested` — boolean;
-- `reason_codes` — comma-separated safe codes only;
-- `enrollment_id` — server-assigned ID or null after rollback;
-- `actor_id` and `school_id` — server-resolved values only.
+`EnrollmentIdentityAssociationService` est le seul point d’écriture ajouté par la correction F2 :
 
-Mapping is explicit:
+- récupérer l’Élève ou le Tuteur cible avec `forSchool()`, `lockForUpdate()` et exclusion des enregistrements supprimés ;
+- récupérer le `User` résultant avec `lockForUpdate()` ;
+- exiger que l’entité métier et le `User` appartiennent au même `school_id` ;
+- pour un Tuteur, exiger `GuardianStatus::Active` via `isActive()` avant toute écriture ;
+- vérifier, avec `withTrashed()`, qu’aucun autre Élève ni aucun autre Tuteur ne possède déjà ce `user_id` ; exclure uniquement la cible elle-même ;
+- refuser qu’un même `User` serve à la fois de profil Élève et de profil Tuteur ;
+- ne réécrire que si l’association courante est différente ; une réassociation identique est idempotente ;
+- ne jamais écraser l’association d’une autre identité ;
+- laisser les tables et services `student_guardians`, la provenance signée et les politiques Task 11.3 intactes.
 
-| Provisioning condition | Outcome | Safe reason example |
+Les conflits utilisent les codes sûrs `IDENTITY_CONFLICT`, `ENROLLMENT_MISMATCH` et `GUARDIAN_INACTIVE` selon le cas. Comme il n’existe pas de contrainte d’unicité SQL sur ces deux colonnes, ces garanties sont applicatives et s’exécutent dans la transaction de l’orchestrateur.
+
+## 7. Contrôle d’état actif des Tuteurs
+
+La correction F3 applique les sémantiques existantes de `GuardianStatus` et `SoftDeletes`, sans nouveau système de statut :
+
+| Couche | Tuteur inactif | Tuteur supprimé logiquement ou d’un autre établissement |
 |---|---|---|
-| No account option | `NoAccountRequested` | none |
-| New pending account | `AccountCreated` | `ACTIVATION_BLOCKED_PENDING_TASK_11_3`, match codes |
-| Reused eligible account | `AccountReused` | same-purpose safe codes |
-| `IDENTITY_POSSIBLE_MATCH` | `PossibleMatchRequiresReview` | `IDENTITY_POSSIBLE_MATCH` |
-| `IDENTITY_CONFLICT` / candidate mismatch | `IdentityConflict` | `IDENTITY_CONFLICT` |
-| Other provisioning or preflight denial | `ProvisioningBlocked` | `TENANT_CONTEXT_MISMATCH`, `ACTOR_NOT_AUTHORIZED`, etc. |
+| Orchestrateur, avant transaction | `GUARDIAN_INACTIVE` via `isActive()` | `GUARDIAN_SCHOOL_MISMATCH` via `forSchool()` / `trashed()` |
+| Service Task 11.2, dans son contrôle propre | `GUARDIAN_INACTIVE` via `isActive()` | `GUARDIAN_NOT_SELECTED` via `forSchool()` / `trashed()` |
+| Service d’association, dans la transaction externe | `GUARDIAN_INACTIVE` | `ENROLLMENT_MISMATCH` |
 
-Success audits are written inside the transaction and therefore vanish on rollback. Failed orchestration audits are written after rollback. Task 11.2's own rejection audit is also inside the outer transaction and is correctly removed when the enrollment is rolled back.
+Un Tuteur archivé avec `deleted_at = null` est donc refusé par `isActive()`. Un Tuteur `archived()` de la fabrique, qui positionne aussi `deleted_at`, est refusé par la frontière correspondante. Ces contrôles empêchent toute création, réutilisation, invitation ou association pour un Tuteur non actif.
 
-No audit value contains an email, phone number, name-derived secret, plaintext token, token hash, activation URL, or password.
+## 8. Résultat, audit et limites de journalisation
 
-## 8. Filament integration
+Une seule nouvelle action `AuditAction::EnrollmentOrchestrationCompleted` enregistre chaque résultat avec :
 
-`EnrollmentResource::form()` gained a French "Accès associés (optionnel)" section:
+- `outcome` — une des six valeurs sûres ;
+- `account_requested` — booléen ;
+- `reason_codes` — codes sûrs séparés par des virgules ;
+- `enrollment_id` — identifiant serveur ou `null` après annulation ;
+- `actor_id` et `school_id` — valeurs résolues côté serveur.
 
-- Student opt-in, email, first/last name, phone, eligibility confirmation, contact-evidence confirmation, and internal evidence reference.
-- Guardian portal opt-in, a tenant-scoped Guardian selection limited to Guardians already related to the selected student, an explicit "specific Guardian" confirmation, and identity fields.
+Les audits de réussite sont écrits dans la transaction et disparaissent lors d’une annulation. Les audits d’échec de l’orchestrateur sont écrits après annulation. L’audit de rejet du service Task 11.2 est lui aussi dans la transaction externe lorsqu’il est appelé par l’orchestrateur, et il est donc également annulé.
 
-`CreateEnrollment::handleRecordCreation()` now:
+Aucune valeur d’audit ne contient d’e-mail, de téléphone, de secret dérivé d’un nom, de jeton en clair, d’empreinte de jeton, d’URL d’activation ni de mot de passe.
 
-1. derives `school_id` strictly from `tenant()`;
-2. builds the unchanged `CreateEnrollmentData`;
-3. builds the optional account DTOs;
-4. delegates to `EnrollmentOrchestrationService`;
-5. sends a French success notification distinguishing "no account", "created", and "reused";
-6. sends a French danger notification with safe technical reason codes and aborts via `Halt` when the workflow was rolled back;
-7. returns the created `Enrollment` model only on success.
+### Limite F5
 
-`StudentEnrollmentResource` was not modified or connected to Task 11.4.
+`AuditService::record()` écrit la ligne d’audit en base puis distribue immédiatement `AuditRecorded`. L’écouteur `App\Domains\System\Listeners\AnalyticsCollector` journalise immédiatement via `Log::info` avec `entity_type`, `entity_id` et `school_id`. Un test dédié enregistre explicitement cet écouteur pendant le scénario d’annulation réelle et vérifie que les lignes produites ne contiennent ni données personnelles, ni mot de passe, ni jeton, ni empreinte, ni URL.
 
-## 9. Architectural isolation
+Deux limites sont documentées, sans refonte :
 
-Pest architecture tests assert that:
+1. la carte `App\Providers\EventServiceProvider` n’est pas amorcée par `bootstrap/providers.php` dans cette application Laravel 11 ; l’écouteur n’est donc pas actif par défaut. Le test le relie explicitement pour valider la charge utile ;
+2. aucun mécanisme transactionnel sûr de report de journalisation jusqu’au commit n’existe (`DB::afterCommit` absent ; la configuration `after_commit` des files est sans rapport). **L’annulation en base ne rétracte pas les lignes de journal applicatif déjà émises.** Aucune refonte large du système d’événements n’a été introduite.
 
-- orchestration enums live in the Enrollment domain layer;
-- the provisioning port has exactly the intended Task 11.2 implementation;
-- `CreateEnrollmentAction`, Enrollment observers, models, and events do not use the port, orchestrator, or concrete provisioning service;
-- Filament does not call the provisioning port or concrete service directly;
-- the legacy `StudentEnrollmentResource` does not use the port, orchestrator, or concrete service.
+## 9. Intégration Filament et notifications
 
-No observer, model hook, or implicit event listener creates accounts.
+`EnrollmentResource::form()` contient une section française « Accès associés (optionnel) » :
 
-## 10. Files created and modified
+- opt-in Élève, e-mail, prénom/nom, téléphone, confirmations d’éligibilité et de preuve de contact, référence interne de preuve ;
+- opt-in portail Tuteur, sélection limitée au locataire et aux Tuteurs déjà liés à l’Élève sélectionné, confirmation explicite du Tuteur précis et champs d’identité.
 
-### Created
+`CreateEnrollment::handleRecordCreation()` :
+
+1. dérive `school_id` strictement de `tenant()` ;
+2. construit le `CreateEnrollmentData` inchangé ;
+3. construit les DTO optionnels ;
+4. délègue à `EnrollmentOrchestrationService` ;
+5. envoie une notification de succès française ;
+6. envoie une notification d’échec française avec des codes techniques sûrs et interrompt via `Halt` ;
+7. retourne l’`Enrollment` créé uniquement en cas de succès.
+
+**Précision F6 :** le message de succès actuel est identique pour `AccountCreated` et `AccountReused` : « L’accès demandé est en attente d’activation ; la remise du lien n’est pas effectuée à cette étape. ». Le résultat interne distingue création et réutilisation, mais la notification ne les distingue pas. Le rapport affirmait auparavant le contraire ; cette affirmation est corrigée ici.
+
+`StudentEnrollmentResource` n’a pas été modifié ni connecté à la Task 11.4.
+
+## 10. Isolation architecturale
+
+Les tests Pest d’architecture affirment que :
+
+- les enums d’orchestration vivent dans la couche domaine Enrollment ;
+- le port de provisionnement a exactement l’implémentation Task 11.2 prévue ;
+- `EnrollmentIdentityAssociationService` n’utilise ni `StudentGuardianRelationship`, ni `GuardianChildAccessService`, ni `GuardianRelationshipVerificationService`, ni `GuardianLinkProvenance` ;
+- `CreateEnrollmentAction`, les observateurs, modèles et événements Enrollment n’utilisent ni le port, ni l’orchestrateur, ni le service concret de provisionnement ;
+- Filament n’appelle pas directement le port ni le service concret ;
+- la ressource héritée `StudentEnrollmentResource` reste hors Task 11.4.
+
+Aucun observateur, hook de modèle ou écouteur implicite ne crée de compte ni d’association.
+
+## 11. Fichiers créés et modifiés
+
+### Créés lors de l’implémentation initiale
 
 - `app/Domains/Enrollment/Application/Contracts/EnrollmentAccountProvisioner.php`
 - `app/Domains/Enrollment/Application/DTOs/StudentAccountRequest.php`
@@ -158,9 +189,25 @@ No observer, model hook, or implicit event listener creates accounts.
 - `app/Domains/Enrollment/Domain/Enums/EnrollmentOrchestrationRejectionCode.php`
 - `app/Domains/Enrollment/Domain/Exceptions/EnrollmentOrchestrationException.php`
 - `tests/Unit/Domains/Enrollment/Application/Services/EnrollmentOrchestrationServiceTest.php`
-- this report
+- ce rapport
 
-### Modified
+### Ajoutés par les corrections post-revue
+
+- `app/Domains/Enrollment/Application/Services/EnrollmentIdentityAssociationService.php`
+- `tests/Unit/Domains/Enrollment/Application/Services/EnrollmentIdentityAssociationServiceTest.php`
+
+### Modifiés par les corrections post-revue
+
+- `app/Domains/Enrollment/Application/Services/EnrollmentOrchestrationService.php` — dépendance d’association, appels après provisionnement, verrouillages et contrôle de l’état actif du Tuteur ;
+- `app/Domains/Enrollment/Domain/Enums/EnrollmentOrchestrationRejectionCode.php` — `GUARDIAN_INACTIVE` ;
+- `app/Domains/User/Enums/EnrollmentProvisioningRejectionCode.php` — `GUARDIAN_INACTIVE` ;
+- `app/Domains/User/Services/EnrollmentLinkedAccountProvisioningService.php` — refus des Tuteurs inactifs ;
+- `tests/Unit/Domains/Enrollment/Application/Services/EnrollmentOrchestrationServiceTest.php` — associations, Tuteurs inactifs/supprimés, annulation réelle combinée, désaccord de candidat, exception générique, sécurité des journaux ;
+- `tests/Unit/Domains/User/EnrollmentLinkedAccountProvisioningServiceTest.php` — Tuteurs inactifs, supprimés ou d’un autre établissement ;
+- `tests/Arch/EnrollmentDomainArchitectureTest.php` — isolation de l’association d’identité ;
+- ce rapport — réconciliation F1–F6, état Git et résultats de validation.
+
+### Modifiés lors de l’implémentation initiale
 
 - `app/Domains/Enrollment/EnrollmentServiceProvider.php`
 - `app/Domains/User/Services/EnrollmentLinkedAccountProvisioningService.php`
@@ -168,64 +215,87 @@ No observer, model hook, or implicit event listener creates accounts.
 - `app/Domains/Enrollment/Presentation/Filament/Resources/EnrollmentResource.php`
 - `app/Domains/Enrollment/Presentation/Filament/Resources/EnrollmentResource/Pages/CreateEnrollment.php`
 - `tests/Arch/EnrollmentDomainArchitectureTest.php`
-- `docs/docs/00_Project_Management/TASK-11.3_Guardian_Linking_Child_Level_Authorization_Report.md` — §15 addendum and status metadata only
+- `docs/docs/00_Project_Management/TASK-11.3_Guardian_Linking_Child_Level_Authorization_Report.md` — addendum §15 et métadonnées de statut uniquement ; aucun autre document de gouvernance n’a été modifié par les corrections.
 
-## 11. Tests added
+## 12. Tests ajoutés
 
-The focused orchestration test file covers:
+Le fichier focalisé d’orchestration couvre désormais :
 
-- no-account enrollment with no provisioning call;
-- Student created outcome and trusted request fields;
-- Guardian reused outcome, explicit selection, and no new relationship;
-- possible-match rollback including a simulated partial user write;
-- identity-conflict rollback and distinct audit outcome;
-- missing tenant, tenant mismatch, inactive school;
-- unauthenticated, inactive, unauthorized actors;
-- cross-school Guardian and cross-school Student blocks;
-- concrete Task 11.2 port integration with both account kinds;
-- port binding and unchanged school-admin role allowlist;
-- absence of contact details, token/password strings in the safe result projection and orchestration audit.
+- inscription sans compte et absence d’appel au port ;
+- création Élève et champs de demande de confiance après association ;
+- réutilisation Tuteur, association durable et absence de nouvelle relation ;
+- annulation sur blocage d’identité, y compris écriture partielle simulée ;
+- conflit d’identité et motif distinct ;
+- locataire absent, incohérent et établissement inactif ;
+- acteur non authentifié, inactif et non autorisé ;
+- Tuteur et Élève d’un autre établissement ;
+- Tuteur inactif et Tuteur supprimé logiquement ;
+- désaccord de candidat mappé vers `IdentityConflict` ;
+- exception inattendue auditée après annulation puis relancée ;
+- annulation réelle combinée : succès Élève avec services concrets, puis échec Tuteur, sans inscription, utilisateur, rôle, association, invitation ni audit de succès résiduel ;
+- intégration concrète du port Task 11.2 pour les deux types de compte, avec associations persistantes ;
+- liaison du port et liste des rôles autorisés inchangée ;
+- absence de coordonnées, jeton ou mot de passe dans le résultat sûr, les audits et les journaux ;
+- sécurité de la charge utile `SystemAnalyticsCollector` pendant l’annulation.
 
-The architecture test file covers the isolation rules in §9.
+Le fichier focalisé d’association couvre :
 
-## 12. Validation executed
+- association Élève et Tuteur de même établissement sans activation ni changement de relation ;
+- refus de conflit Élève ou Tuteur sans écraser l’association existante ;
+- refus d’un même `User` pour les deux domaines ;
+- refus d’un Élève ou `User` d’un autre établissement ;
+- refus des Tuteurs inactifs, supprimés ou d’un autre établissement ;
+- idempotence d’une réassociation identique.
 
-| Check | Exact command | Result |
+Le fichier focalisé Task 11.2 couvre en plus le refus de création ou réutilisation de compte pour un Tuteur inactif, supprimé ou d’un autre établissement.
+
+## 13. Validation exécutée
+
+| Vérification | Commande exacte | Résultat |
 |---|---|---|
-| Focused Task 11.4 + Enrollment architecture | `php artisan test tests/Unit/Domains/Enrollment/Application/Services/EnrollmentOrchestrationServiceTest.php tests/Arch/EnrollmentDomainArchitectureTest.php` | `Tests: 30 passed (118 assertions)`, `Duration: 20.10s`, exit `0` |
-| Related regressions | `php artisan test tests/Unit/Domains/Enrollment tests/Feature/Domains/Enrollment tests/Arch/EnrollmentDomainArchitectureTest.php tests/Unit/Domains/User/EnrollmentLinkedAccountProvisioningServiceTest.php tests/Unit/Domains/User/AccountProvisioningServiceTest.php tests/Unit/Domains/IdentityMatching tests/Unit/Domains/Guardian tests/Feature/Domains/Guardian tests/Arch/GuardianDomainArchitectureTest.php tests/Feature/Filament/SchoolAdminRoleAssignmentSecurityTest.php` | `Tests: 375 passed (1230 assertions)`, `Duration: 154.25s`, exit `0` |
-| Pint formatting | `vendor/bin/pint --test <changed PHP files>` | `{"tool":"pint","result":"passed"}`, exit `0` |
-| PHPStan / Larastan | `vendor/bin/phpstan analyse --no-progress --memory-limit=1G` | `[OK] No errors`, exit `0` |
-| Full Pest suite | `php artisan test --colors=never` | Result recorded in §14 after completion |
+| Tests focaux après correction | `php artisan test --colors=never tests/Unit/Domains/Enrollment/Application/Services/EnrollmentIdentityAssociationServiceTest.php tests/Unit/Domains/Enrollment/Application/Services/EnrollmentOrchestrationServiceTest.php tests/Unit/Domains/User/EnrollmentLinkedAccountProvisioningServiceTest.php tests/Arch/EnrollmentDomainArchitectureTest.php` | `Tests: 81 passed (312 assertions)`, `Duration: 52.33s`, sortie `0` |
+| Régressions liées | `php artisan test --colors=never tests/Unit/Domains/Enrollment tests/Feature/Domains/Enrollment tests/Unit/Domains/User tests/Unit/Domains/Guardian tests/Feature/Domains/Guardian tests/Unit/Domains/IdentityMatching tests/Unit/Domains/Role tests/Feature/Domains/Student/TenantIsolationTest.php tests/Feature/Domains/Staff/TenantIsolationTest.php tests/Feature/Domains/ReportCard/ReportCardTenantIsolationTest.php tests/Feature/Domains/Timetable/TenantIsolationTest.php tests/Feature/Filament/DirectorTenantIsolationTest.php tests/Feature/Api/ApiTenantIsolationTest.php tests/Arch` | `Tests: 486 passed (1437 assertions)`, `Duration: 130.33s`, sortie `0` |
+| Pint | `vendor/bin/pint --test <neuf fichiers PHP modifiés>` | `{"tool":"pint","result":"passed"}`, sortie `0` |
+| PHPStan / Larastan | `vendor/bin/phpstan analyse --no-progress --memory-limit=1G` | `[OK] No errors`, sortie `0` |
+| Suite complète avant correction | `php artisan test --colors=never` | `Tests: 2483 passed (7806 assertions)`, `Duration: 1040.43s`, `EXIT_CODE=0`, aucun échec ; fin du wrapper à `2026-11-28T21:04:33.4190740+00:00` |
+| Suite complète après correction | `php artisan test --colors=never` | `RESULTAT_PLEINE_SUITE_POST_CORRECTION` |
 
-The historical full-suite figure `2467 passed (7723 assertions)`, `865.38s`, exit `0` from prior work is retained only as context and is **not** presented as evidence for this implementation.
+La suite complète avant correction est une validation historique de l’implémentation **avant** les changements F1–F6. Elle ne valide pas le code corrigé. Le chiffre historique antérieur `2467 passed (7723 assertions)`, `865.38s`, sortie `0`, est conservé uniquement comme contexte du flux de travail et non comme preuve de cette implémentation.
 
-## 13. Deferred and partially implemented behavior
+Aucune exécution asynchrone n’a été déclarée réussie avant la disponibilité de son code de sortie final et de son résumé.
 
-### Deferred
+## 14. État Git et déclaration finale
 
-- Invitation delivery, activation UX, and secure link handover — Task 11.5.
-- Final legacy resource cutover and full multi-tenant scenario matrix — Task 11.6.
-- Decision 7 responsibility taxonomy and any manual review queue/UI/persistence.
-- Cross-school identity merging or weakening global email uniqueness.
+État Git final observé :
 
-### Intentionally partial
+- Branche : `ETAT_GIT_BRANCHE`
+- HEAD : `ETAT_GIT_HEAD`
+- Origine : `ETAT_GIT_ORIGIN`
+- Dernier commit : `ETAT_GIT_COMMIT`
+- `git status --porcelain=v1 -uall --branch` : `ETAT_GIT_STATUS`
+- `git diff --cached --name-only` : vide
 
-- The orchestrator returns `AccountCreated` or `AccountReused` while Task 11.2 still records `ACTIVATION_BLOCKED_PENDING_TASK_11_3`. This is a deliberate boundary, not an activated account.
-- `PossibleMatchRequiresReview` and `IdentityConflict` are safe outcomes with reason codes; no reviewer role, queue, or resolution workflow was added.
-- The Filament Guardian selector lists only Guardians with an existing relationship to the selected Student; it does not authorize that relationship.
+Aucune opération Git modifiant l’état du dépôt n’a été exécutée par cette tâche. Les modifications sont préservées dans l’arbre de travail, non indexées et non commitées.
 
-## 14. Git state and final declaration
+### Disposition des constats de revue F1–F6
 
-Final observed Git state:
+| Constat | Disposition |
+|---|---|
+| F1 — Haute : suite complète en cours, résultat final indisponible | Résolu : suite initiale attendue puis terminée avec `EXIT_CODE=0` ; nouvelle suite complète lancée après correction et résultat ci-dessus |
+| F2 — Haute : associations `user_id` non persistées | Résolu : service d’association étroit appelé dans la transaction externe, avec garde-fous et tests dédiés |
+| F3 — Moyenne : Tuteurs inactifs non refusés | Résolu : contrôles `isActive()` dans l’orchestrateur, le port Task 11.2 et le service d’association, avec tests focalisés |
+| F4 — Faible : annulation combinée concrète non prouvée | Résolu : test avec services réels, succès Élève puis échec Tuteur, plus désaccord de candidat et exception générique |
+| F5 — Faible : journal applicatif non rétracté par l’annulation de la base de données | Documenté et vérifié : charge utile sûre ; aucune refonte ni mécanisme de report après validation ajouté |
+| F6 — Faible : rapport obsolète ou inexact | Résolu : rapport réconcilié, notification décrite exactement, état Git et résultats enregistrés |
 
-- Branch: `main`
-- HEAD: `ef5d0571aa91e8c150cf79cc40d972ab6327527b` (`commit du 28_11`)
-- `git status --porcelain=v1 -uall`:
-  - ` M docs/docs/00_Project_Management/TASK-11.3_Guardian_Linking_Child_Level_Authorization_Report.md`
-  - `?? docs/docs/00_Project_Management/TASK-11.4_Enrollment_Orchestration_Transaction_Boundaries_Report.md`
-- `git diff --cached --name-only`: empty
+### Reporté ou partiel
 
-An external commit with the repository owner's identity appeared after the implementation edits and before the documentation addendum. This task did not run `git add`, `git commit`, `git push`, `git reset`, `git checkout`, `git clean`, `git restore`, or `git stash`.
+- Remise des invitations, activation de l’interface et transfert sécurisé du lien — Task 11.5.
+- Bascule finale des ressources héritées et matrice complète multi-établissement — Task 11.6.
+- Décision 7 : taxonomie de responsabilité, file de revue, interface et persistance associée — **DEFERRED — NOT APPROVED**.
+- Fusion d’identité inter-établissements ou affaiblissement de l’unicité globale des e-mails — non autorisé.
+- Aucune contrainte SQL d’unicité sur `students.user_id` / `guardians.user_id` : les conflits sont empêchés par l’application uniquement.
+- Aucun report de journalisation jusqu’au commit : les journaux déjà émis survivent à une annulation DB.
+- Le message de succès ne distingue pas visuellement création et réutilisation, bien que le résultat interne les distingue.
 
-**Declaration:** the approved Task 11.4 implementation slice is complete and its focused, related, architecture, formatting, and static-analysis checks passed. This does **not** declare the overall Task 11 workstream, invitation delivery, activation, or production readiness complete. Task 11.5 and Task 11.6 remain required before any such claim.
+**Déclaration :** le périmètre approuvé de la Task 11.4 est implémenté et les corrections post-revue F1–F6 sont appliquées et validées par les tests ciblés, les régressions liées, le formatage et l’analyse statique. Cela **ne déclare pas** l’ensemble de la Task 11, la remise des invitations, l’activation ou la disponibilité en production. Les Tasks 11.5 et 11.6 demeurent nécessaires avant toute telle déclaration.

@@ -21,6 +21,7 @@ enum EnrollmentProvisioningRejectionCode: string
     case EnrollmentMismatch = 'ENROLLMENT_MISMATCH';
     case ExplicitRequestMissing = 'EXPLICIT_REQUEST_MISSING';
     case GuardianNotSelected = 'GUARDIAN_NOT_SELECTED';
+    case GuardianInactive = 'GUARDIAN_INACTIVE';
     case GuardianNotEnrollmentLinked = 'GUARDIAN_NOT_ENROLLMENT_LINKED';
     case EligibilityMissing = 'STUDENT_ELIGIBILITY_MISSING';
     case ContactEvidenceMissing = 'STUDENT_CONTACT_EVIDENCE_MISSING';
