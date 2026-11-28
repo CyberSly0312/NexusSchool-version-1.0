@@ -23,8 +23,12 @@ class GuardianLinked
     /** @var array{provenance_version: int, provenance_signature: string} */
     public readonly array $provenancePayload;
 
+    /**
+     * @param  array{provenance_version: int, provenance_signature: string}|null  $provenancePayload
+     */
     public function __construct(
         public readonly StudentGuardianRelationship $relationship,
+        ?array $provenancePayload = null,
     ) {
         $actor = Auth::user();
 
@@ -34,7 +38,14 @@ class GuardianLinked
             );
         }
 
+        if ($provenancePayload === null
+            || ! GuardianLinkProvenance::isTrustedPayload($relationship, $actor, $provenancePayload)) {
+            throw GuardianRelationshipVerificationException::because(
+                GuardianAccessDenialReason::RelationshipProvenanceMissing,
+            );
+        }
+
         $this->actor = $actor;
-        $this->provenancePayload = GuardianLinkProvenance::takeFor($relationship, $actor);
+        $this->provenancePayload = $provenancePayload;
     }
 }

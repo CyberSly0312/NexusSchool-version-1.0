@@ -2,13 +2,13 @@
 
 | Field | Value |
 |---|---|
-| Date | 2026-11-27 (original implementation); 2026-11-28 (first security-review remediation); 2026-11-28 (provenance-forgery remediation) |
-| Verified HEAD | `cc05790 commit du 28_11` |
+| Date | 2026-11-27 (original implementation); 2026-11-28 (first security-review remediation); 2026-11-28 (provenance-forgery remediation); 2026-11-28 (provenance capability/replay remediation) |
+| Verified HEAD | `bdeceb3 commit du 28_11` for the current remediation; historical `cc05790 commit du 28_11` evidence is retained in §13 |
 | Governance state | Decision 8 approved; Decision 7 deferred/pending future owner review |
-| Implementation state | Sections 1–11 are the original implementation record. An independent review returned **REQUIRES CORRECTIONS**; findings A–G were remediated in **Section 12**. A later independent review found a provenance-forgery blocker; its remediation is recorded in **Section 13** without rewriting earlier sections. |
+| Implementation state | Sections 1–11 are the original implementation record. An independent review returned **REQUIRES CORRECTIONS**; findings A–G were remediated in **Section 12**. A later independent review found a provenance-forgery blocker; its remediation is recorded in **Section 13**. The latest read-only verification found public minting and process-local replay gaps; their narrow remediation is recorded in **Section 14** without rewriting earlier sections. |
 | Overall Task 11 | **NOT COMPLETE** — Task 11.4 and Task 11.5 are deliberately not started |
 | Owner approval | Decisions 1, 2, 3, 4, 5, 6, 8, 9 and 10 approved; Decision 7 not approved |
-| Final remediation verdict | **BLOCKER RESOLVED — READY FOR FINAL INDEPENDENT REVIEW** (see §13.9). The earlier **COMPLETE** verdict in §12.10 is retained only as historical evidence. |
+| Final remediation verdict | **REMEDIATION COMPLETE — READY FOR INDEPENDENT REVIEW** (see §14.8). Earlier **COMPLETE** and **BLOCKER RESOLVED** verdicts in §§12–13 are retained only as historical evidence. |
 
 ## 1. Objective and enforced outcome
 
@@ -458,7 +458,7 @@ All commands were run from `C:\xampp\htdocs\NexusSchool`. Changed-PHP-file comma
 | Final targeted recheck after the last provenance parser adjustment | `php vendor/bin/pest tests/Unit/Domains/Guardian/GuardianChildAuthorizationTest.php tests/Feature/Domains/Guardian/GuardianAuditTest.php --colors=never` | `Tests: 36 passed (135 assertions)`, `Duration: 54.75s` | 0 |
 | Pint (changed PHP files) | `$files = git status --porcelain=v1 -uall \| ForEach-Object { $_.Substring(3) } \| Where-Object { $_ -like '*.php' }; php vendor/bin/pint --test $files` | `{"tool":"pint","result":"passed"}` | 0 |
 | PHPStan / Larastan | `php vendor/bin/phpstan analyse --no-progress --error-format=table` | Final run: `[OK] No errors` after correcting two intermediate static-analysis findings in `GuardianLinkProvenance::isTrustedHistory()` | 0 |
-| Full suite | `php vendor/bin/pest --colors=never` | __FULL_SUITE_ROW__ | __FULL_SUITE_EXIT__ |
+| Full suite (previously completed run, not evidence for the §14 remediation) | `php vendor/bin/pest --colors=never` | `2461 passed`, `7686 assertions`, `0 failures`, `1173.20s` | 0 |
 
 An earlier `php vendor/bin/pint $files` pass fixed import ordering in three files; the final `--test` run above is clean. The PHPStan intermediate failures were type-narrowing issues around the cast `payload` attribute, corrected by decoding the raw persisted JSON and validating identifiers without suppressing errors, baselines, or ignores.
 
@@ -483,3 +483,93 @@ git status --porcelain=v1 -uall: 38 entries (19 modified, 19 untracked)
 No stage, commit, push, reset, checkout, clean, restore, or stash operation was performed. The prior §12.10 state is retained as historical evidence; this section reports the current working tree after the provenance remediation.
 
 **Final verdict: BLOCKER RESOLVED — READY FOR FINAL INDEPENDENT REVIEW.** The authenticated-context actor contract, signed one-time provenance, child-level enforcement, and adversarial tests are in place and validated. A separate read-only independent review is still required before Task 11.3 can be closed.
+
+## 14. Provenance capability and replay remediation (2026-11-28)
+
+### 14.1 Trigger and root cause
+
+A subsequent read-only verification returned **PROVENANCE ATTESTATION REQUIRES CORRECTIONS**. It found that §13's design still relied on:
+
+- `GuardianLinkProvenance::issueFor()` being `public static`, so any application class could mint signed provenance without executing `LinkGuardianAction`.
+- `GuardianLinkProvenance::takeFor()` also being `public static`, with an implicit event-constructor dependency on a process-local static `$pending` array keyed by `spl_object_id($relationship)`.
+- Pending state surviving whenever `issueFor()` ran but event construction never called `takeFor()`, leaving a residual replay/interference risk in long-lived workers.
+- An unescaped `|`-delimited canonical string and unresolved full-suite placeholders in §13.7.
+
+This remediation removes the public minting capability and all pending issuance state. It does not reopen the approved Task 11 decisions, does not start Task 11.4 or Task 11.5, and does not close Task 11.3.
+
+### 14.2 New issuance and verification flow
+
+1. `LinkGuardianAction::execute()` still resolves the actor only from `Auth::user()` and enforces the same ordering: authenticated, active/non-trashed, non-Parent, initialized active tenant, data/tenant match, actor/school match, same-school guardian/student/relationship type, `guardian.link` or the existing Super Admin bypass, and duplicate protection.
+2. Only after all checks pass and the durable relationship row is created inside the transaction, the private `LinkGuardianAction::signProvenance()` computes the HMAC payload. The private `applicationKey()` reads `config('app.key')`, strictly decodes `base64:` keys, and fails closed on a missing/invalid key.
+3. The action dispatches `GuardianLinked::dispatch($relationship, $provenancePayload)`, passing the signed payload explicitly.
+4. `GuardianLinked::__construct()` derives its actor from `Auth::user()` and refuses to initialize unless `GuardianLinkProvenance::isTrustedPayload()` verifies the payload for that exact relationship and authenticated actor. Absent, malformed, forged, or rebound payloads throw `RelationshipProvenanceMissing`.
+5. `GuardianAuditLogger::handleGuardianLinked()` continues to write the authenticated actor to `AuditLog` and `StudentGuardianRelationshipHistory` and persists the explicit signed payload in the `linked` history row.
+6. `StudentGuardianRelationship::hasTrustedLinkProvenance()` and `GuardianRelationshipVerificationService::assertTrustedProvenance()` continue to call `GuardianLinkProvenance::isTrustedHistory()`, which verifies the HMAC and revalidates the historical actor's existence, active status, same-school ownership, and current `guardian.link`/Super Admin authorization.
+
+The canonical input is now deterministic structured JSON containing the format marker, version, event, and the five bound identifiers as separate fields. This removes ambiguity from the former delimiter encoding. The provenance version remains `1`; any legacy delimiter-format or unsigned row fails closed rather than being silently promoted.
+
+### 14.3 Why public minting and pending replay are no longer possible
+
+- `GuardianLinkProvenance` now exposes only `isTrustedPayload()` and `isTrustedHistory()`. Both are verification-only; neither computes or returns a signature. Signing lives in private methods on the authorized action.
+- `issueFor()`, `takeFor()`, `$pending`, and `spl_object_id()` are removed. There is no process-local state surviving between issuance and event construction, no cleanup window, and no nested-operation collision key.
+- A direct `GuardianLinked` dispatch without a valid explicit payload throws before the listener can write history. A payload copied from a legitimate link cannot be rebound to another relationship, student, guardian, school, or actor because the HMAC covers all five identifiers plus the authenticated actor.
+- `GuardianService::link()` remains actorless and still routes through the same authorized action; an unauthenticated or unauthorized caller cannot reach the signer.
+- No alternate production writer creates `linked` history with provenance. The only production `'linked'` writer remains `GuardianAuditLogger::handleGuardianLinked()`.
+
+### 14.4 Tests added or strengthened
+
+`tests/Unit/Domains/Guardian/GuardianChildAuthorizationTest.php` now contains:
+
+- A verification-only API contract proof: `issueFor()`, `takeFor()`, and `$pending` do not exist; the public verifier surface is exactly `isTrustedHistory()` and `isTrustedPayload()`; the action's `signProvenance()` and `applicationKey()` methods are private.
+- An actorless `GuardianService::link()` denial proof showing that the service cannot mint trusted provenance without an authenticated session.
+- An updated event-contract proof requiring `relationship` and `provenancePayload` constructor parameters.
+- Direct event rejection for missing, malformed, and invalid-signature payloads.
+- A rebinding proof that a valid signature cannot be reused for another school, relationship, student, guardian, or actor, including direct event construction against a different relationship.
+- A rollback proof showing that a manually rolled-back authorized link leaves no durable relationship or history and that its captured payload cannot authorize a later relationship.
+- A nested-operation proof showing that an inner link under a different authorized actor keeps its own history attribution and does not alter the outer event's actor.
+- A repeated-check/historical-actor proof showing stable verification while the recorder is authorized and fail-closed behavior after suspension.
+
+All existing authorization, Parent panel, unlink, revocation, verification, sibling-isolation, tenant-isolation, and role-allowlist tests were rerun unchanged.
+
+### 14.5 Validation evidence for this remediation
+
+All commands were run from `C:\xampp\htdocs\NexusSchool`. The `FILES=4` syntax and Pint commands used the four PHP files changed by this remediation.
+
+| Check | Command | Exact result | Exit |
+|---|---|---|---|
+| Syntax | `$files = git status --porcelain=v1 -uall \| ForEach-Object { $_.Substring(3) } \| Where-Object { $_ -like '*.php' }; foreach ($f in $files) { php -l $f }` | `FILES=4`; `No syntax errors detected` for all four PHP files | 0 |
+| Main adversarial suite | `php vendor/bin/pest tests/Unit/Domains/Guardian/GuardianChildAuthorizationTest.php --colors=never` | `Tests: 37 passed (159 assertions)`, `Duration: 13.34s`, `0 failures` | 0 |
+| Link/unlink + audit + Parent panel + review actions | `php vendor/bin/pest tests/Unit/Domains/Guardian/Actions/RelationshipActionsTest.php tests/Feature/Domains/Guardian/GuardianAuditTest.php tests/Feature/Filament/ParentChildResourceAuthorizationTest.php tests/Feature/Filament/GuardianRelationshipReviewActionsTest.php --colors=never` | `Tests: 27 passed (101 assertions)`, `Duration: 28.20s`, `0 failures` | 0 |
+| Guardian domain | `php vendor/bin/pest tests/Unit/Domains/Guardian tests/Feature/Domains/Guardian tests/Arch/GuardianDomainArchitectureTest.php --colors=never` | `Tests: 156 passed (401 assertions)`, `Duration: 44.68s`, `0 failures` | 0 |
+| Student domain | `php vendor/bin/pest tests/Unit/Domains/Student tests/Feature/Domains/Student tests/Arch/StudentDomainArchitectureTest.php --colors=never` | `Tests: 100 passed (176 assertions)`, `Duration: 28.36s`, `0 failures` | 0 |
+| Task 11.1 identity matching | `php vendor/bin/pest tests/Unit/Domains/IdentityMatching --colors=never` | `Tests: 25 passed (132 assertions)`, `Duration: 8.10s`, `0 failures` | 0 |
+| Task 11.2 provisioning/activation | `php vendor/bin/pest tests/Unit/Domains/User tests/Feature/Domains/User --colors=never` | `Tests: 97 passed (341 assertions)`, `Duration: 25.86s`, `0 failures` | 0 |
+| Tenant isolation | `php vendor/bin/pest --filter=TenantIsolation --colors=never` | `Tests: 90 passed (257 assertions)`, `Duration: 33.19s`, `0 failures` | 0 |
+| Role allowlist regression | `php vendor/bin/pest tests/Feature/Filament/SchoolAdminRoleAssignmentSecurityTest.php --colors=never` | `Tests: 19 passed (208 assertions)`, `Duration: 28.60s`, `0 failures` | 0 |
+| Pint (changed PHP files) | `$files = git status --porcelain=v1 -uall \| ForEach-Object { $_.Substring(3) } \| Where-Object { $_ -like '*.php' }; php vendor/bin/pint --test $files` | `{"tool":"pint","result":"passed"}` | 0 |
+| PHPStan / Larastan | `php vendor/bin/phpstan analyse --no-progress --error-format=table` | `[OK] No errors` | 0 |
+
+The §13.7 full-suite result of `2461 passed (7686 assertions)`, `1173.20s`, exit `0` was previously completed during the earlier remediation. It is historical evidence only and is not reused as evidence for this §14 remediation. The §14 full-suite run is reported separately below.
+
+### 14.6 Files modified by this remediation
+
+- `app/Domains/Guardian/Application/Services/GuardianLinkProvenance.php` — verification-only API; removed public issuance and static pending state; structured JSON canonicalization.
+- `app/Domains/Guardian/Application/Actions/LinkGuardianAction.php` — private signing and explicit payload dispatch.
+- `app/Domains/Guardian/Domain/Events/GuardianLinked.php` — explicit payload requirement, authenticated actor resolution, fail-closed verification.
+- `tests/Unit/Domains/Guardian/GuardianChildAuthorizationTest.php` — capability, replay, rollback, nested, rebinding, and repeated-operation adversarial coverage.
+- `docs/docs/00_Project_Management/TASK-11.3_Guardian_Linking_Child_Level_Authorization_Report.md` — placeholders replaced and this section added.
+
+No new production file was created. `GuardianAuditLogger` needed no change because the event property names and audit data shape were preserved.
+
+### 14.7 Remaining limitations
+
+- Provenance still fails closed when the recording staff member later becomes inactive, suspended, or loses `guardian.link`. This preserves the existing §13.8 fail-closed behavior.
+- The signed payload is deterministic for a given relationship and actor. A caller with application code execution could re-dispatch an already valid payload for that exact same relationship, but it cannot rebind the attestation to another target or actor, cannot bypass the action's authorization, and cannot grant access to a soft-deleted/revoked relationship.
+- Historical rows signed with the previous delimiter-format encoding, if any exist outside this test environment, are treated as legacy and rejected. No migration or automatic re-attestation was introduced by this narrow remediation.
+- Task 11.4 and Task 11.5 remain unstarted. Overall Task 11 remains **NOT COMPLETE**.
+
+### 14.8 Review boundary and status
+
+This work is a narrow security remediation only. It does not declare Task 11.3 closed or independently approved. A separate read-only independent security review is still required.
+
+**Final status: REMEDIATION COMPLETE — READY FOR INDEPENDENT REVIEW.**

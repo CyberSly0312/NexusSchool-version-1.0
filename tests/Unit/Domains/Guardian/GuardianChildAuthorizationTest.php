@@ -9,6 +9,7 @@ use App\Domains\Guardian\Application\DTOs\GuardianRelationshipRevocationData;
 use App\Domains\Guardian\Application\DTOs\GuardianRelationshipVerificationData;
 use App\Domains\Guardian\Application\DTOs\RelationshipData;
 use App\Domains\Guardian\Application\Services\GuardianChildAccessService;
+use App\Domains\Guardian\Application\Services\GuardianLinkProvenance;
 use App\Domains\Guardian\Application\Services\GuardianRelationshipVerificationService;
 use App\Domains\Guardian\Application\Services\GuardianService as ApplicationGuardianService;
 use App\Domains\Guardian\Domain\Enums\GuardianAccessDenialReason;
@@ -39,7 +40,9 @@ use App\Domains\User\Enums\UserStatus;
 use App\Models\AuditLog;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use ReflectionClass;
 use ReflectionMethod;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -718,8 +721,49 @@ test('link provenance contracts expose no caller supplied actor parameter', func
         ->and($service->getNumberOfParameters())->toBe(2)
         ->and(array_map(fn ($parameter): string => $parameter->getName(), $service->getParameters()))
         ->toBe(['schoolId', 'attributes'])
-        ->and($event->getNumberOfParameters())->toBe(1)
-        ->and($event->getParameters()[0]->getName())->toBe('relationship');
+        ->and($event->getNumberOfParameters())->toBe(2)
+        ->and(array_map(fn ($parameter): string => $parameter->getName(), $event->getParameters()))
+        ->toBe(['relationship', 'provenancePayload']);
+});
+
+test('provenance verification exposes no public minting method or pending state', function (): void {
+    $service = new ReflectionClass(GuardianLinkProvenance::class);
+    $methods = array_map(
+        static fn (ReflectionMethod $method): string => $method->getName(),
+        $service->getMethods(ReflectionMethod::IS_PUBLIC),
+    );
+    sort($methods);
+
+    $signer = new ReflectionClass(LinkGuardianAction::class);
+
+    expect($methods)->toBe(['isTrustedHistory', 'isTrustedPayload'])
+        ->and($service->hasMethod('issueFor'))->toBeFalse()
+        ->and($service->hasMethod('takeFor'))->toBeFalse()
+        ->and($service->hasProperty('pending'))->toBeFalse()
+        ->and($signer->hasMethod('signProvenance'))->toBeTrue()
+        ->and($signer->getMethod('signProvenance')->isPrivate())->toBeTrue()
+        ->and($signer->hasMethod('applicationKey'))->toBeTrue()
+        ->and($signer->getMethod('applicationKey')->isPrivate())->toBeTrue();
+});
+
+test('the guardian service cannot create trusted provenance without an authorized session', function (): void {
+    $context = task1113Context();
+    $guardian = Guardian::factory()->create(['school_id' => $context['schoolId']]);
+    $data = task1113LinkData($context, $context['sibling'], $guardian);
+
+    Auth::logout();
+
+    task1113ExpectVerificationDenial(
+        $context,
+        fn () => app(ApplicationGuardianService::class)->link((int) $context['schoolId'], $data->toArray()),
+        GuardianAccessDenialReason::ActorNotAuthenticated,
+    );
+
+    expect(StudentGuardianRelationship::query()->forGuardian($guardian->getKey())->exists())->toBeFalse()
+        ->and(StudentGuardianRelationshipHistory::query()
+            ->where('guardian_id', $guardian->getKey())
+            ->where('event', 'linked')
+            ->exists())->toBeFalse();
 });
 
 test('an unauthenticated actor cannot create a durable link or trusted history', function (): void {
@@ -884,6 +928,21 @@ test('a directly dispatched guardian linked event cannot mint trusted provenance
         GuardianAccessDenialReason::RelationshipProvenanceMissing,
     );
 
+    task1113ExpectVerificationDenial(
+        $context,
+        fn () => new GuardianLinked($relationship, [
+            'provenance_version' => 1,
+            'provenance_signature' => 'not-a-valid-attestation',
+        ]),
+        GuardianAccessDenialReason::RelationshipProvenanceMissing,
+    );
+
+    task1113ExpectVerificationDenial(
+        $context,
+        fn () => new GuardianLinked($relationship, []),
+        GuardianAccessDenialReason::RelationshipProvenanceMissing,
+    );
+
     expect(StudentGuardianRelationshipHistory::query()
         ->where('student_guardian_id', $relationship->getKey())
         ->where('event', 'linked')
@@ -971,4 +1030,161 @@ test('duplicate and cross school link protections remain effective', function ()
     );
 
     expect(StudentGuardianRelationship::query()->forGuardian($guardian->getKey())->exists())->toBeFalse();
+});
+
+test('a valid attestation cannot be rebound to another target or actor', function (): void {
+    $context = task1113Context();
+    $source = $context['relationship'];
+    $sourceHistory = task1113LinkedHistory($source->getKey());
+
+    expect($sourceHistory)->not->toBeNull();
+
+    $payload = $sourceHistory->payload;
+    $otherGuardian = Guardian::factory()->create(['school_id' => $context['schoolId']]);
+
+    $rebindings = [
+        'school' => ['school_id' => $context['otherSchoolId']],
+        'relationship' => ['student_guardian_id' => 999999999],
+        'student' => ['student_id' => $context['sibling']->getKey()],
+        'guardian' => ['guardian_id' => $otherGuardian->getKey()],
+        'actor' => ['user_id' => $context['unauthorizedStaff']->getKey()],
+    ];
+
+    foreach ($rebindings as $overrides) {
+        $forged = StudentGuardianRelationshipHistory::create([
+            'school_id' => $sourceHistory->school_id,
+            'student_guardian_id' => $source->getKey(),
+            'student_id' => $source->student_id,
+            'guardian_id' => $source->guardian_id,
+            'event' => 'linked',
+            'description' => 'Rebound attestation',
+            'payload' => $payload,
+            'user_id' => $sourceHistory->user_id,
+            'user_type' => User::class,
+            'occurred_at' => now(),
+            ...$overrides,
+        ]);
+
+        expect(GuardianLinkProvenance::isTrustedHistory($forged))->toBeFalse();
+    }
+
+    $otherRelationship = StudentGuardianRelationship::factory()->create([
+        'school_id' => $context['schoolId'],
+        'student_id' => $context['sibling']->getKey(),
+        'guardian_id' => $otherGuardian->getKey(),
+        'relationship_start_date' => now()->toDateString(),
+    ]);
+
+    test()->actingAs($context['reviewer']);
+    task1113ExpectVerificationDenial(
+        $context,
+        fn () => new GuardianLinked($otherRelationship, $payload),
+        GuardianAccessDenialReason::RelationshipProvenanceMissing,
+    );
+});
+
+test('a rolled back link leaves no reusable provenance state', function (): void {
+    $context = task1113Context();
+    $rolledBackGuardian = Guardian::factory()->create(['school_id' => $context['schoolId']]);
+    $otherGuardian = Guardian::factory()->create(['school_id' => $context['schoolId']]);
+    $freshGuardian = Guardian::factory()->create(['school_id' => $context['schoolId']]);
+    $capturedPayload = null;
+
+    Event::listen(GuardianLinked::class, function (GuardianLinked $event) use (&$capturedPayload): void {
+        $capturedPayload = $event->provenancePayload;
+    });
+
+    test()->actingAs($context['reviewer']);
+
+    DB::beginTransaction();
+    $rolledBack = app(LinkGuardianAction::class)->execute(
+        task1113LinkData($context, $context['sibling'], $rolledBackGuardian),
+    );
+    $rolledBackId = $rolledBack->getKey();
+    DB::rollBack();
+
+    expect(StudentGuardianRelationship::query()->whereKey($rolledBackId)->exists())->toBeFalse()
+        ->and(StudentGuardianRelationshipHistory::query()
+            ->where('student_guardian_id', $rolledBackId)
+            ->exists())->toBeFalse();
+
+    $otherRelationship = StudentGuardianRelationship::factory()->create([
+        'school_id' => $context['schoolId'],
+        'student_id' => $context['sibling']->getKey(),
+        'guardian_id' => $otherGuardian->getKey(),
+        'relationship_start_date' => now()->toDateString(),
+    ]);
+
+    task1113ExpectVerificationDenial(
+        $context,
+        fn () => new GuardianLinked($otherRelationship, $capturedPayload),
+        GuardianAccessDenialReason::RelationshipProvenanceMissing,
+    );
+
+    $fresh = app(LinkGuardianAction::class)->execute(
+        task1113LinkData($context, $context['sibling'], $freshGuardian),
+    );
+    $freshHistory = task1113LinkedHistory($fresh->getKey());
+
+    expect($freshHistory)->not->toBeNull()
+        ->and((int) $freshHistory->user_id)->toBe((int) $context['reviewer']->getKey())
+        ->and($fresh->fresh()->hasTrustedLinkProvenance())->toBeTrue();
+});
+
+test('nested link operations keep independent signed actor contexts', function (): void {
+    $context = task1113Context();
+    $outerGuardian = Guardian::factory()->create(['school_id' => $context['schoolId']]);
+    $nestedGuardian = Guardian::factory()->create(['school_id' => $context['schoolId']]);
+    $nestedActor = task1113Staff($context['schoolId'], 'school_admin', ['guardian.link']);
+    $nestedRelationship = null;
+    $handled = false;
+
+    Event::listen(GuardianLinked::class, function (GuardianLinked $event) use (
+        &$handled,
+        &$nestedRelationship,
+        $context,
+        $nestedActor,
+        $nestedGuardian,
+    ): void {
+        if ($handled) {
+            return;
+        }
+
+        $handled = true;
+
+        expect((int) $event->actor->getKey())->toBe((int) $context['reviewer']->getKey());
+
+        test()->actingAs($nestedActor);
+        $nestedRelationship = app(LinkGuardianAction::class)->execute(
+            task1113LinkData($context, $context['sibling'], $nestedGuardian),
+        );
+    });
+
+    test()->actingAs($context['reviewer']);
+    $outer = app(LinkGuardianAction::class)->execute(
+        task1113LinkData($context, $context['student'], $outerGuardian),
+    );
+
+    $outerHistory = task1113LinkedHistory($outer->getKey());
+    $nestedHistory = task1113LinkedHistory($nestedRelationship->getKey());
+
+    expect($nestedRelationship)->not->toBeNull()
+        ->and($outerHistory)->not->toBeNull()
+        ->and($nestedHistory)->not->toBeNull()
+        ->and((int) $outerHistory->user_id)->toBe((int) $context['reviewer']->getKey())
+        ->and((int) $nestedHistory->user_id)->toBe((int) $nestedActor->getKey())
+        ->and($outer->fresh()->hasTrustedLinkProvenance())->toBeTrue()
+        ->and($nestedRelationship->fresh()->hasTrustedLinkProvenance())->toBeTrue();
+});
+
+test('repeated provenance checks are stable and a deauthorized actor fails closed', function (): void {
+    $context = task1113Context();
+    $relationship = $context['relationship'];
+
+    expect($relationship->hasTrustedLinkProvenance())->toBeTrue()
+        ->and($relationship->hasTrustedLinkProvenance())->toBeTrue();
+
+    $context['reviewer']->update(['status' => UserStatus::Suspended]);
+
+    expect($relationship->fresh()->hasTrustedLinkProvenance())->toBeFalse();
 });

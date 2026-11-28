@@ -4,22 +4,19 @@ declare(strict_types=1);
 
 namespace App\Domains\Guardian\Application\Services;
 
-use App\Domains\Guardian\Domain\Enums\GuardianAccessDenialReason;
-use App\Domains\Guardian\Domain\Exceptions\GuardianRelationshipVerificationException;
 use App\Domains\Guardian\Infrastructure\Models\StudentGuardianRelationship;
 use App\Domains\Guardian\Infrastructure\Models\StudentGuardianRelationshipHistory;
 use App\Models\User;
+use JsonException;
 use RuntimeException;
 
 /**
- * Server-side attestation for the human-authorized `linked` history record.
+ * Verification-only attestation for the human-authorized `linked` history row.
  *
- * `issueFor()` is called only by the successful durable-link action. The event
- * must consume that one-time issuance in the same request, so a directly
- * constructed `GuardianLinked` event cannot mint trusted provenance. The stored
- * signature is bound to school, relationship, student, guardian and the
- * authenticated actor. Verification also requires that actor to be active,
- * same-school and `guardian.link`-authorized (or an approved Super Admin).
+ * Signing is deliberately private to LinkGuardianAction and is performed after
+ * all authorization and relationship checks have passed. This class only
+ * verifies the structured, signed payload and revalidates the historical
+ * actor, so it exposes no public capability to mint provenance.
  */
 final class GuardianLinkProvenance
 {
@@ -28,34 +25,20 @@ final class GuardianLinkProvenance
     private const EVENT = 'linked';
 
     /**
-     * @var array<int, array{user_id: int, canonical: string}>
+     * Verify the explicit payload produced by the authorized link action.
+     *
+     * @param  array<string, mixed>  $payload
      */
-    private static array $pending = [];
+    public static function isTrustedPayload(
+        StudentGuardianRelationship $relationship,
+        User $actor,
+        array $payload,
+    ): bool {
+        if (! self::hasExpectedPayloadShape($payload)) {
+            return false;
+        }
 
-    public static function issueFor(StudentGuardianRelationship $relationship, User $actor): void
-    {
-        self::$pending[spl_object_id($relationship)] = [
-            'user_id' => (int) $actor->getKey(),
-            'canonical' => self::canonical(
-                (string) $relationship->school_id,
-                (string) $relationship->getKey(),
-                (string) $relationship->student_id,
-                (string) $relationship->guardian_id,
-                (string) $actor->getKey(),
-            ),
-        ];
-    }
-
-    /**
-     * @return array{provenance_version: int, provenance_signature: string}
-     */
-    public static function takeFor(StudentGuardianRelationship $relationship, User $actor): array
-    {
-        $key = spl_object_id($relationship);
-        $pending = self::$pending[$key] ?? null;
-        unset(self::$pending[$key]);
-
-        $canonical = self::canonical(
+        $expected = self::signature(
             (string) $relationship->school_id,
             (string) $relationship->getKey(),
             (string) $relationship->student_id,
@@ -63,18 +46,11 @@ final class GuardianLinkProvenance
             (string) $actor->getKey(),
         );
 
-        if ($pending === null
-            || $pending['user_id'] !== (int) $actor->getKey()
-            || $pending['canonical'] !== $canonical) {
-            throw GuardianRelationshipVerificationException::because(
-                GuardianAccessDenialReason::RelationshipProvenanceMissing,
-            );
+        if (! hash_equals($expected, $payload['provenance_signature'])) {
+            return false;
         }
 
-        return [
-            'provenance_version' => self::VERSION,
-            'provenance_signature' => hash_hmac('sha256', $canonical, self::key()),
-        ];
+        return self::isActorCurrentlyAuthorized($actor, (string) $relationship->school_id);
     }
 
     public static function isTrustedHistory(StudentGuardianRelationshipHistory $history): bool
@@ -89,11 +65,13 @@ final class GuardianLinkProvenance
             return false;
         }
 
-        $payload = json_decode($rawPayload, true);
+        try {
+            $payload = json_decode($rawPayload, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return false;
+        }
 
-        if (! is_array($payload)
-            || ($payload['provenance_version'] ?? null) !== self::VERSION
-            || ! is_string($payload['provenance_signature'] ?? null)) {
+        if (! is_array($payload) || ! self::hasExpectedPayloadShape($payload)) {
             return false;
         }
 
@@ -105,13 +83,13 @@ final class GuardianLinkProvenance
             return false;
         }
 
-        $expected = hash_hmac('sha256', self::canonical(
+        $expected = self::signature(
             (string) $history->school_id,
             (string) $history->student_guardian_id,
             (string) $history->student_id,
             (string) $history->guardian_id,
             (string) $history->user_id,
-        ), self::key());
+        );
 
         if (! hash_equals($expected, $payload['provenance_signature'])) {
             return false;
@@ -119,10 +97,26 @@ final class GuardianLinkProvenance
 
         $actor = User::withTrashed()->whereKey($history->user_id)->first();
 
-        if (! $actor instanceof User
-            || $actor->trashed()
+        return $actor instanceof User
+            && self::isActorCurrentlyAuthorized($actor, (string) $history->school_id);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private static function hasExpectedPayloadShape(array $payload): bool
+    {
+        return count($payload) === 2
+            && ($payload['provenance_version'] ?? null) === self::VERSION
+            && is_string($payload['provenance_signature'] ?? null)
+            && $payload['provenance_signature'] !== '';
+    }
+
+    private static function isActorCurrentlyAuthorized(User $actor, string $schoolId): bool
+    {
+        if ($actor->trashed()
             || ! $actor->isActive()
-            || (string) $actor->school_id !== (string) $history->school_id) {
+            || (string) $actor->school_id !== $schoolId) {
             return false;
         }
 
@@ -132,6 +126,28 @@ final class GuardianLinkProvenance
             );
     }
 
+    private static function signature(
+        string $schoolId,
+        string $relationshipId,
+        string $studentId,
+        string $guardianId,
+        string $actorId,
+    ): string {
+        return hash_hmac('sha256', self::canonical(
+            $schoolId,
+            $relationshipId,
+            $studentId,
+            $guardianId,
+            $actorId,
+        ), self::key());
+    }
+
+    /**
+     * Structured JSON gives every bound identifier an unambiguous field and
+     * boundary while keeping the payload deterministic for HMAC verification.
+     *
+     * @throws JsonException
+     */
     private static function canonical(
         string $schoolId,
         string $relationshipId,
@@ -139,16 +155,16 @@ final class GuardianLinkProvenance
         string $guardianId,
         string $actorId,
     ): string {
-        return implode('|', [
-            'guardian-link-provenance',
-            (string) self::VERSION,
-            self::EVENT,
-            $schoolId,
-            $relationshipId,
-            $studentId,
-            $guardianId,
-            $actorId,
-        ]);
+        return json_encode([
+            'format' => 'guardian-link-provenance',
+            'version' => self::VERSION,
+            'event' => self::EVENT,
+            'school_id' => $schoolId,
+            'relationship_id' => $relationshipId,
+            'student_id' => $studentId,
+            'guardian_id' => $guardianId,
+            'actor_id' => $actorId,
+        ], JSON_THROW_ON_ERROR);
     }
 
     private static function key(): string

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Domains\Guardian\Application\Actions;
 
 use App\Domains\Guardian\Application\DTOs\RelationshipData;
-use App\Domains\Guardian\Application\Services\GuardianLinkProvenance;
 use App\Domains\Guardian\Domain\Enums\GuardianAccessDenialReason;
 use App\Domains\Guardian\Domain\Events\GuardianLinked;
 use App\Domains\Guardian\Domain\Events\PrimaryGuardianAssigned;
@@ -22,9 +21,14 @@ use App\Models\User;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use RuntimeException;
 
 final class LinkGuardianAction
 {
+    private const PROVENANCE_VERSION = 1;
+
+    private const PROVENANCE_EVENT = 'linked';
+
     public function execute(RelationshipData $data): StudentGuardianRelationship
     {
         $actor = $this->resolveActor();
@@ -68,8 +72,8 @@ final class LinkGuardianAction
                 'notes' => $data->notes,
             ]);
 
-            GuardianLinkProvenance::issueFor($relationship, $actor);
-            GuardianLinked::dispatch($relationship);
+            $provenancePayload = $this->signProvenance($relationship, $actor);
+            GuardianLinked::dispatch($relationship, $provenancePayload);
 
             if ($data->isPrimary) {
                 PrimaryGuardianAssigned::dispatch($relationship, $actor);
@@ -196,6 +200,54 @@ final class LinkGuardianAction
             ->find($data->relationshipTypeId);
 
         return $type instanceof RelationshipType ? $type->code : 'other';
+    }
+
+    /**
+     * The only production signing capability. It is private to the authorized
+     * action and runs only after the durable relationship has been created.
+     *
+     * @return array{provenance_version: int, provenance_signature: string}
+     *
+     * @throws \JsonException
+     */
+    private function signProvenance(StudentGuardianRelationship $relationship, User $actor): array
+    {
+        $canonical = json_encode([
+            'format' => 'guardian-link-provenance',
+            'version' => self::PROVENANCE_VERSION,
+            'event' => self::PROVENANCE_EVENT,
+            'school_id' => (string) $relationship->school_id,
+            'relationship_id' => (string) $relationship->getKey(),
+            'student_id' => (string) $relationship->student_id,
+            'guardian_id' => (string) $relationship->guardian_id,
+            'actor_id' => (string) $actor->getKey(),
+        ], JSON_THROW_ON_ERROR);
+
+        return [
+            'provenance_version' => self::PROVENANCE_VERSION,
+            'provenance_signature' => hash_hmac('sha256', $canonical, $this->applicationKey()),
+        ];
+    }
+
+    private function applicationKey(): string
+    {
+        $key = (string) config('app.key');
+
+        if (str_starts_with($key, 'base64:')) {
+            $decoded = base64_decode(substr($key, 7), true);
+
+            if ($decoded === false || $decoded === '') {
+                throw new RuntimeException('The application key is not a valid base64 key.');
+            }
+
+            return $decoded;
+        }
+
+        if ($key === '') {
+            throw new RuntimeException('The application key is missing.');
+        }
+
+        return $key;
     }
 
     private function deny(GuardianAccessDenialReason $reason): never
