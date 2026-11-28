@@ -38,6 +38,7 @@ enum AuditAction: string
     case GuardianRelationshipRevoked = 'guardian_relationship_revoked';
     case GuardianChildAccessDenied = 'guardian_child_access_denied';
     case GuardianChildViewed = 'guardian_child_viewed';
+    case EnrollmentOrchestrationCompleted = 'enrollment_orchestration_completed';
 
     public function label(): string
     {
@@ -74,6 +75,7 @@ enum AuditAction: string
             self::GuardianRelationshipRevoked => 'Lien tuteur–élève révoqué',
             self::GuardianChildAccessDenied => 'Accès à un élève refusé',
             self::GuardianChildViewed => 'Fiche élève consultée par un tuteur',
+            self::EnrollmentOrchestrationCompleted => 'Orchestration de l’inscription terminée',
         };
     }
 
@@ -112,6 +114,7 @@ enum AuditAction: string
             self::GuardianRelationshipRevoked => 'warning',
             self::GuardianChildAccessDenied => 'danger',
             self::GuardianChildViewed => 'info',
+            self::EnrollmentOrchestrationCompleted => 'info',
         };
     }
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domains\User\Services;
 
+use App\Domains\Enrollment\Application\Contracts\EnrollmentAccountProvisioner;
 use App\Domains\Enrollment\Domain\Enums\EnrollmentStatus;
 use App\Domains\Enrollment\Infrastructure\Models\Enrollment;
 use App\Domains\Guardian\Infrastructure\Models\Guardian;
@@ -40,7 +41,7 @@ use Illuminate\Support\Facades\DB;
  * assigns a role through generic role management, delivers a token or exposes
  * student data. Parent/student activation remains blocked pending Task 11.3.
  */
-final class EnrollmentLinkedAccountProvisioningService
+final class EnrollmentLinkedAccountProvisioningService implements EnrollmentAccountProvisioner
 {
     public function __construct(
         private readonly AccountProvisioningService $accountProvisioning = new AccountProvisioningService(),

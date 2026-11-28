@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Domains\Enrollment;
 
+use App\Domains\Enrollment\Application\Contracts\EnrollmentAccountProvisioner;
 use App\Domains\Enrollment\Application\Services\EnrollmentNumberGenerator;
+use App\Domains\Enrollment\Application\Services\EnrollmentOrchestrationService;
 use App\Domains\Enrollment\Application\Services\EnrollmentService;
 use App\Domains\Enrollment\Domain\Events\EnrollmentCreated;
 use App\Domains\Enrollment\Domain\Events\EnrollmentRestored;
@@ -23,6 +25,7 @@ use App\Domains\Enrollment\Infrastructure\Models\EnrollmentPromotion;
 use App\Domains\Enrollment\Infrastructure\Models\EnrollmentTransfer;
 use App\Domains\Enrollment\Infrastructure\Observers\EnrollmentEntityObserver;
 use App\Domains\Enrollment\Infrastructure\Policies\EnrollmentPolicy;
+use App\Domains\User\Services\EnrollmentLinkedAccountProvisioningService;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
@@ -38,6 +41,11 @@ final class EnrollmentServiceProvider extends ServiceProvider
     {
         $this->app->singleton(EnrollmentNumberGenerator::class);
         $this->app->singleton(EnrollmentService::class);
+        $this->app->singleton(EnrollmentOrchestrationService::class);
+        $this->app->bind(
+            EnrollmentAccountProvisioner::class,
+            EnrollmentLinkedAccountProvisioningService::class,
+        );
     }
 
     public function boot(): void

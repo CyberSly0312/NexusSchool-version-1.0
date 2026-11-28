@@ -18,6 +18,7 @@ use App\Domains\Enrollment\Presentation\Filament\Resources\EnrollmentResource\Re
 use App\Domains\Enrollment\Presentation\Filament\Resources\EnrollmentResource\RelationManagers\HistoryRelationManager;
 use App\Domains\Enrollment\Presentation\Filament\Resources\EnrollmentResource\RelationManagers\PromotionsRelationManager;
 use App\Domains\Enrollment\Presentation\Filament\Resources\EnrollmentResource\RelationManagers\TransfersRelationManager;
+use App\Domains\Guardian\Infrastructure\Models\Guardian;
 use App\Domains\Student\Infrastructure\Models\Student;
 use App\Traits\ScopedByTenant;
 use Filament\Actions\Action;
@@ -113,6 +114,100 @@ class EnrollmentResource extends Resource
                         Forms\Components\DatePicker::make('enrolled_at')->label("Date d'inscription")->required(),
                         Forms\Components\Textarea::make('notes')->label('Notes')->rows(3),
                     ])->columns(3),
+                Section::make('Accès associés (optionnel)')
+                    ->description('Aucun compte n’est créé ni invitation préparée sans demande explicite.')
+                    ->schema([
+                        Forms\Components\Toggle::make('request_student_account')
+                            ->label('Demander un compte élève')
+                            ->helperText('Le compte reste en attente d’activation et ne donne aucun accès immédiat.')
+                            ->live(),
+                        Forms\Components\TextInput::make('student_account_email')
+                            ->label('Adresse e-mail de l’élève')
+                            ->email()
+                            ->maxLength(255)
+                            ->visible(fn (Get $get): bool => (bool) $get('request_student_account'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_student_account')),
+                        Forms\Components\TextInput::make('student_account_first_name')
+                            ->label('Prénom de l’élève')
+                            ->maxLength(100)
+                            ->visible(fn (Get $get): bool => (bool) $get('request_student_account'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_student_account')),
+                        Forms\Components\TextInput::make('student_account_last_name')
+                            ->label('Nom de l’élève')
+                            ->maxLength(100)
+                            ->visible(fn (Get $get): bool => (bool) $get('request_student_account'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_student_account')),
+                        Forms\Components\TextInput::make('student_account_phone')
+                            ->label('Téléphone de l’élève')
+                            ->tel()
+                            ->maxLength(50)
+                            ->visible(fn (Get $get): bool => (bool) $get('request_student_account')),
+                        Forms\Components\Toggle::make('student_account_eligibility_confirmed')
+                            ->label('Éligibilité de l’élève confirmée')
+                            ->visible(fn (Get $get): bool => (bool) $get('request_student_account'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_student_account')),
+                        Forms\Components\Toggle::make('student_account_contact_confirmed')
+                            ->label('Justificatif de contact confirmé')
+                            ->visible(fn (Get $get): bool => (bool) $get('request_student_account'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_student_account')),
+                        Forms\Components\TextInput::make('student_account_evidence_reference')
+                            ->label('Référence interne du justificatif')
+                            ->helperText('Ne saisissez ni mot de passe ni jeton d’activation.')
+                            ->maxLength(100)
+                            ->visible(fn (Get $get): bool => (bool) $get('request_student_account'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_student_account')),
+                        Forms\Components\Toggle::make('request_guardian_portal_access')
+                            ->label('Demander une invitation au portail parent')
+                            ->helperText('Une seule invitation peut être demandée pour un tuteur précis.')
+                            ->live(),
+                        Forms\Components\Select::make('guardian_account_guardian_id')
+                            ->label('Tuteur concerné')
+                            ->options(function (Get $get): array {
+                                $schoolId = tenant()?->id;
+                                $studentId = $get('student_id');
+
+                                if ($schoolId === null || $schoolId === '' || $studentId === null || $studentId === '') {
+                                    return [];
+                                }
+
+                                return Guardian::query()
+                                    ->forSchool((string) $schoolId)
+                                    ->whereHas('relationships', fn ($query) => $query->where('student_id', $studentId))
+                                    ->get(['id', 'first_name', 'last_name', 'preferred_name', 'guardian_number'])
+                                    ->mapWithKeys(fn (Guardian $guardian): array => [
+                                        $guardian->getKey() => $guardian->displayName().' ('.$guardian->getAttribute('guardian_number').')',
+                                    ])
+                                    ->all();
+                            })
+                            ->searchable()
+                            ->visible(fn (Get $get): bool => (bool) $get('request_guardian_portal_access'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_guardian_portal_access')),
+                        Forms\Components\Toggle::make('guardian_portal_specific_confirmed')
+                            ->label('Confirmer que cette invitation concerne uniquement ce tuteur')
+                            ->visible(fn (Get $get): bool => (bool) $get('request_guardian_portal_access'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_guardian_portal_access')),
+                        Forms\Components\TextInput::make('guardian_account_email')
+                            ->label('Adresse e-mail du tuteur')
+                            ->email()
+                            ->maxLength(255)
+                            ->visible(fn (Get $get): bool => (bool) $get('request_guardian_portal_access'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_guardian_portal_access')),
+                        Forms\Components\TextInput::make('guardian_account_first_name')
+                            ->label('Prénom du tuteur')
+                            ->maxLength(100)
+                            ->visible(fn (Get $get): bool => (bool) $get('request_guardian_portal_access'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_guardian_portal_access')),
+                        Forms\Components\TextInput::make('guardian_account_last_name')
+                            ->label('Nom du tuteur')
+                            ->maxLength(100)
+                            ->visible(fn (Get $get): bool => (bool) $get('request_guardian_portal_access'))
+                            ->required(fn (Get $get): bool => (bool) $get('request_guardian_portal_access')),
+                        Forms\Components\TextInput::make('guardian_account_phone')
+                            ->label('Téléphone du tuteur')
+                            ->tel()
+                            ->maxLength(50)
+                            ->visible(fn (Get $get): bool => (bool) $get('request_guardian_portal_access')),
+                    ])->columns(2),
                 Section::make('Statut')
                     ->schema([
                         Forms\Components\Select::make('status')->label('Statut')

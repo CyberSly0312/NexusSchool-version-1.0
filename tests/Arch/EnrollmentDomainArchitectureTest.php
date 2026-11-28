@@ -2,13 +2,19 @@
 
 declare(strict_types=1);
 
+use App\Domains\Enrollment\Application\Contracts\EnrollmentAccountProvisioner;
+use App\Domains\Enrollment\Application\Services\EnrollmentOrchestrationService;
+use App\Domains\Enrollment\Domain\Enums\EnrollmentOrchestrationOutcome;
+use App\Domains\Enrollment\Domain\Enums\EnrollmentOrchestrationRejectionCode;
 use App\Domains\Enrollment\Domain\Enums\EnrollmentStatus;
+use App\Domains\User\Services\EnrollmentLinkedAccountProvisioningService;
 
 arch('enrollment domain exposes its canonical entry points')
     ->expect([
         'App\Domains\Enrollment\EnrollmentServiceProvider',
         'App\Domains\Enrollment\Application\Actions\CreateEnrollmentAction',
         'App\Domains\Enrollment\Application\DTOs\CreateEnrollmentData',
+        'App\Domains\Enrollment\Application\Services\EnrollmentOrchestrationService',
         'App\Domains\Enrollment\Application\Services\EnrollmentService',
         'App\Domains\Enrollment\Domain\ValueObjects\EnrollmentNumber',
         'App\Domains\Enrollment\Infrastructure\Models\Enrollment',
@@ -53,3 +59,42 @@ arch('exceptions extend the expected base class')
     ->expect('App\Domains\Enrollment\Domain\Exceptions')
     ->toBeFinal()
     ->toExtend(RuntimeException::class);
+
+arch('task 11.4 orchestration enums live in the domain layer')
+    ->expect([
+        EnrollmentOrchestrationOutcome::class,
+        EnrollmentOrchestrationRejectionCode::class,
+    ])
+    ->toBeEnums();
+
+arch('the account provisioning port has one concrete implementation')
+    ->expect(EnrollmentLinkedAccountProvisioningService::class)
+    ->toImplement(EnrollmentAccountProvisioner::class);
+
+arch('orchestration stays out of the canonical action, observers, models and events')
+    ->expect([
+        'App\Domains\Enrollment\Application\Actions\CreateEnrollmentAction',
+        'App\Domains\Enrollment\Infrastructure\Observers',
+        'App\Domains\Enrollment\Infrastructure\Models',
+        'App\Domains\Enrollment\Domain\Events',
+    ])
+    ->not->toUse([
+        EnrollmentAccountProvisioner::class,
+        EnrollmentOrchestrationService::class,
+        EnrollmentLinkedAccountProvisioningService::class,
+    ]);
+
+arch('filament delegates orchestration without provisioning accounts directly')
+    ->expect('App\Domains\Enrollment\Presentation\Filament')
+    ->not->toUse([
+        EnrollmentAccountProvisioner::class,
+        EnrollmentLinkedAccountProvisioningService::class,
+    ]);
+
+arch('the legacy student enrollment resource remains outside task 11.4')
+    ->expect('App\Filament\Resources\StudentEnrollmentResource')
+    ->not->toUse([
+        EnrollmentAccountProvisioner::class,
+        EnrollmentOrchestrationService::class,
+        EnrollmentLinkedAccountProvisioningService::class,
+    ]);
