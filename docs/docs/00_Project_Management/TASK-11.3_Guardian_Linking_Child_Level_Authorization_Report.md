@@ -6,9 +6,9 @@
 | Verified HEAD | `bdeceb3 commit du 28_11` for the current remediation; historical `cc05790 commit du 28_11` evidence is retained in §13 |
 | Governance state | Decision 8 approved; Decision 7 deferred/pending future owner review |
 | Implementation state | Sections 1–11 are the original implementation record. An independent review returned **REQUIRES CORRECTIONS**; findings A–G were remediated in **Section 12**. A later independent review found a provenance-forgery blocker; its remediation is recorded in **Section 13**. The latest read-only verification found public minting and process-local replay gaps; their narrow remediation is recorded in **Section 14** without rewriting earlier sections. |
-| Overall Task 11 | **NOT COMPLETE** — Task 11.4 and Task 11.5 are deliberately not started |
+| Overall Task 11 | **NOT COMPLETE** — Task 11.4 is implemented in a separate report; Task 11.5 and Task 11.6 remain out of scope |
 | Owner approval | Decisions 1, 2, 3, 4, 5, 6, 8, 9 and 10 approved; Decision 7 not approved |
-| Final remediation verdict | **REMEDIATION COMPLETE — READY FOR INDEPENDENT REVIEW** (see §14.8). Earlier **COMPLETE** and **BLOCKER RESOLVED** verdicts in §§12–13 are retained only as historical evidence. |
+| Final review verdict | **APPROVED WITH NON-BLOCKING LIMITATIONS — TASK 11.3 CAN BE CLOSED** (see §15). The §14.8 "REMEDIATION COMPLETE — READY FOR INDEPENDENT REVIEW" statement and earlier **COMPLETE** / **BLOCKER RESOLVED** verdicts are retained only as historical evidence. |
 
 ## 1. Objective and enforced outcome
 
@@ -573,3 +573,15 @@ No new production file was created. `GuardianAuditLogger` needed no change becau
 This work is a narrow security remediation only. It does not declare Task 11.3 closed or independently approved. A separate read-only independent security review is still required.
 
 **Final status: REMEDIATION COMPLETE — READY FOR INDEPENDENT REVIEW.**
+
+---
+
+## 15. Final independent-review reconciliation
+
+This addendum records the final read-only review outcome without rewriting the historical implementation and remediation record in §§1–14.
+
+**Final verdict: APPROVED WITH NON-BLOCKING LIMITATIONS — TASK 11.3 CAN BE CLOSED.**
+
+The accepted non-blocking limitation is the `NON-BLOCKING AUDIT INTEGRITY ISSUE`: a valid signed provenance payload is deterministic for the same relationship and actor, so a replay of that exact payload cannot be distinguished from the original authorized event by the audit record alone. The independent review accepted this because the replay cannot be rebound to another target or actor, cannot bypass `LinkGuardianAction` authorization, and cannot grant access to a revoked, expired, soft-deleted, cross-school, or otherwise unauthorized relationship.
+
+No Task 11.3 application code, test, migration, or policy was changed by this reconciliation. Decision 7 remains **DEFERRED — NOT APPROVED**. Task 11.4 is tracked in its own report; Task 11.5 and Task 11.6 remain outside this closure.
