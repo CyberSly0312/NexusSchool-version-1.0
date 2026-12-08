@@ -30,6 +30,8 @@ enum AuditAction: string
     case PasswordResetCompleted = 'password_reset_completed';
     case PasswordResetRejected = 'password_reset_rejected';
     case AccessSuspended = 'access_suspended';
+    case AccessDeactivated = 'access_deactivated';
+    case AccessReactivated = 'access_reactivated';
     case SchoolAdminReplaced = 'school_admin_replaced';
     case SensitiveOperationRejected = 'sensitive_operation_rejected';
     case GuardianRelationshipRequested = 'guardian_relationship_requested';
@@ -67,6 +69,8 @@ enum AuditAction: string
             self::PasswordResetCompleted => 'Réinitialisation du mot de passe terminée',
             self::PasswordResetRejected => 'Réinitialisation du mot de passe refusée',
             self::AccessSuspended => 'Accès suspendu',
+            self::AccessDeactivated => 'Accès désactivé',
+            self::AccessReactivated => 'Accès réactivé',
             self::SchoolAdminReplaced => 'Administrateur d’établissement remplacé',
             self::SensitiveOperationRejected => 'Opération sensible refusée',
             self::GuardianRelationshipRequested => 'Lien tuteur–élève demandé',
@@ -106,6 +110,8 @@ enum AuditAction: string
             self::PasswordResetCompleted => 'success',
             self::PasswordResetRejected => 'danger',
             self::AccessSuspended => 'danger',
+            self::AccessDeactivated => 'warning',
+            self::AccessReactivated => 'success',
             self::SchoolAdminReplaced => 'success',
             self::SensitiveOperationRejected => 'danger',
             self::GuardianRelationshipRequested => 'info',

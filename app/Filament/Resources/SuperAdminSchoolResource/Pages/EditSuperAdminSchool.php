@@ -7,7 +7,6 @@ namespace App\Filament\Resources\SuperAdminSchoolResource\Pages;
 use App\Domains\AccountRecovery\DTOs\SchoolAdminResetCommand;
 use App\Domains\AccountRecovery\Exceptions\PasswordResetException;
 use App\Domains\AccountRecovery\Services\SchoolAdminPasswordResetService;
-use App\Domains\School\DTOs\InitialSchoolAdminProvisioningResult;
 use App\Domains\School\DTOs\SchoolAdminLifecycleCommand;
 use App\Domains\School\DTOs\SchoolAdminReplacementCommand;
 use App\Domains\School\Enums\SchoolAdminLifecycleFailure;
@@ -32,6 +31,26 @@ use Illuminate\Validation\ValidationException;
 class EditSuperAdminSchool extends EditRecord
 {
     protected static string $resource = SuperAdminSchoolResource::class;
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    protected function mutateFormDataBeforeFill(array $data): array
+    {
+        $admin = $this->schoolAdmin();
+
+        $data['school_admin_name_display'] = $admin instanceof User
+            ? trim($admin->first_name.' '.$admin->last_name)
+            : 'Aucun compte School Admin';
+
+        $data['school_admin_email_display'] = $admin?->email ?? '—';
+        $data['school_admin_status_display'] = $admin instanceof User
+            ? $admin->status->label()
+            : 'Non créé';
+
+        return $data;
+    }
 
     protected function getHeaderActions(): array
     {
@@ -96,30 +115,76 @@ class EditSuperAdminSchool extends EditRecord
                         return;
                     }
 
-                    $this->notifyActivationLink($result);
-                }),
+                    if (! $result->created) {
+                        Notification::make()
+                            ->title('Administrateur déjà présent')
+                            ->body('Un administrateur existe déjà pour cet établissement. Aucun doublon n’a été créé.')
+                            ->warning()
+                            ->send();
 
-            Action::make('issue_school_admin_setup_link')
-                ->label('Générer un lien de configuration')
-                ->icon('heroicon-o-key')
-                ->color('warning')
-                ->requiresConfirmation()
-                ->modalHeading('Générer un lien de configuration')
-                ->modalDescription('Aucun mot de passe existant ne sera affiché ni modifié. Tout lien précédent non utilisé sera révoqué.')
-                ->visible(fn (): bool => $this->isSuperAdminActor() && $this->recoverableSchoolAdmin() !== null)
-                ->action(function (): void {
-                    $school = $this->school();
-
-                    if (! $school instanceof School || ! $this->isSuperAdminActor()) {
                         return;
                     }
 
-                    $result = app(SchoolAdminProvisioningService::class)->issueSetupLink(
-                        $school,
-                        $this->actor(),
-                    );
+                    $plainToken = $result->provisioning->invitationIssue->plainToken;
 
-                    $this->notifySetupLink($result->setupUrl, false);
+                    // The token travels only in the URL fragment: never sent to the
+                    // server, never stored in session, never shown in a notification.
+                    $this->redirect(
+                        route('central.capability.delivery', [
+                            'school' => $school->getKey(),
+                            'user' => $result->admin->getKey(),
+                            'purpose' => 'activation',
+                        ], false).'#jeton='.rawurlencode($plainToken)
+                    );
+                }),
+
+            Action::make('issue_school_admin_setup_link')
+                ->label('Générer / renvoyer le lien d’activation')
+                ->icon('heroicon-o-key')
+                ->color('warning')
+                ->requiresConfirmation()
+                ->modalHeading('Générer ou renvoyer le lien d’activation')
+                ->modalDescription('Un nouveau lien d’activation/configuration à usage unique sera généré. Aucun mot de passe existant ne sera affiché ni modifié. Tout lien précédent non utilisé sera révoqué. Le lien sera affiché une seule fois sur une page dédiée. Le compte restera dans son statut actuel jusqu’à l’activation par l’administrateur.')
+                ->visible(fn (): bool => $this->isSuperAdminActor() && $this->recoverableSchoolAdmin() !== null)
+                ->action(function (): void {
+                    $school = $this->school();
+                    $actor = $this->actor();
+                    $target = $this->recoverableSchoolAdmin();
+
+                    if (! $school instanceof School || ! $actor instanceof User || ! $target instanceof User) {
+                        $this->notifyLifecycleFailure('Le lien d’activation n’a pas pu être généré.');
+
+                        return;
+                    }
+
+                    try {
+                        $result = app(SchoolAdminProvisioningService::class)->issueSetupLink(
+                            $school,
+                            $actor,
+                        );
+                    } catch (\Throwable) {
+                        $this->notifyLifecycleFailure('Le lien d’activation n’a pas pu être généré. Aucune modification n’a été conservée.');
+
+                        return;
+                    }
+
+                    $plainToken = $this->extractSetupToken($result->setupUrl);
+
+                    if ($plainToken === null) {
+                        $this->notifyLifecycleFailure('Le lien d’activation n’a pas pu être affiché de manière sécurisée.');
+
+                        return;
+                    }
+
+                    // The token travels only in the URL fragment: never sent to the
+                    // server, never stored in session, never shown in a notification.
+                    $this->redirect(
+                        route('central.capability.delivery', [
+                            'school' => $school->getKey(),
+                            'user' => $target->getKey(),
+                            'purpose' => 'setup',
+                        ], false).'#jeton='.rawurlencode($plainToken)
+                    );
                 }),
 
             Action::make('initiate_school_admin_reset')
@@ -166,6 +231,88 @@ class EditSuperAdminSchool extends EditRecord
                             'purpose' => 'reset',
                         ], false).'#jeton='.rawurlencode($result->plainToken)
                     );
+                }),
+
+            Action::make('deactivate_school_admin')
+                ->label('Désactiver l’administrateur')
+                ->icon('heroicon-o-no-symbol')
+                ->color('warning')
+                ->requiresConfirmation()
+                ->modalHeading('Désactiver l’administrateur d’établissement')
+                ->modalDescription('Le compte passera au statut Inactif. Les sessions et accès actifs seront révoqués. Le dernier administrateur actif ne peut pas être désactivé sans remplacement. Cette action ne s’applique pas aux comptes en attente ou suspendus.')
+                ->modalSubmitActionLabel('Désactiver le compte')
+                ->visible(fn (): bool => $this->isSuperAdminActor() && $this->activeSchoolAdmin() !== null)
+                ->action(function (): void {
+                    $school = $this->school();
+                    $actor = $this->actor();
+                    $target = $this->activeSchoolAdmin();
+
+                    if (! $school instanceof School || ! $actor instanceof User || ! $target instanceof User) {
+                        $this->notifyLifecycleFailure('La désactivation n’a pas pu être effectuée.');
+
+                        return;
+                    }
+
+                    try {
+                        app(SchoolAdminLifecycleService::class)->deactivate(
+                            new SchoolAdminLifecycleCommand($actor, $school, (string) $target->getKey()),
+                        );
+                    } catch (SchoolAdminLifecycleException $exception) {
+                        $this->notifyLifecycleFailure($exception->getMessage(), $exception->failure === SchoolAdminLifecycleFailure::LastActive);
+
+                        return;
+                    } catch (\Throwable) {
+                        $this->notifyLifecycleFailure('La désactivation n’a pas pu être effectuée. Aucune modification n’a été conservée.');
+
+                        return;
+                    }
+
+                    Notification::make()
+                        ->title('Administrateur désactivé')
+                        ->body('Le compte est désormais inactif. Les sessions et jetons actifs ont été révoqués. L’historique du compte est conservé.')
+                        ->success()
+                        ->send();
+                }),
+
+            Action::make('reactivate_school_admin')
+                ->label('Réactiver l’administrateur')
+                ->icon('heroicon-o-check-circle')
+                ->color('success')
+                ->requiresConfirmation()
+                ->modalHeading('Réactiver l’administrateur d’établissement')
+                ->modalDescription('Cette action réactive uniquement un compte Inactif. Les comptes Suspendus ou En attente ne sont pas réactivés par cette action. Les anciens accès seront révoqués par mesure de sécurité.')
+                ->modalSubmitActionLabel('Réactiver le compte')
+                ->visible(fn (): bool => $this->isSuperAdminActor() && $this->inactiveSchoolAdmin() !== null)
+                ->action(function (): void {
+                    $school = $this->school();
+                    $actor = $this->actor();
+                    $target = $this->inactiveSchoolAdmin();
+
+                    if (! $school instanceof School || ! $actor instanceof User || ! $target instanceof User) {
+                        $this->notifyLifecycleFailure('La réactivation n’a pas pu être effectuée.');
+
+                        return;
+                    }
+
+                    try {
+                        app(SchoolAdminLifecycleService::class)->reactivate(
+                            new SchoolAdminLifecycleCommand($actor, $school, (string) $target->getKey()),
+                        );
+                    } catch (SchoolAdminLifecycleException $exception) {
+                        $this->notifyLifecycleFailure($exception->getMessage());
+
+                        return;
+                    } catch (\Throwable) {
+                        $this->notifyLifecycleFailure('La réactivation n’a pas pu être effectuée. Aucune modification n’a été conservée.');
+
+                        return;
+                    }
+
+                    Notification::make()
+                        ->title('Administrateur réactivé')
+                        ->body('Le compte est de nouveau actif. Les anciens accès ont été révoqués par mesure de sécurité.')
+                        ->success()
+                        ->send();
                 }),
 
             Action::make('suspend_school_admin')
@@ -322,6 +469,24 @@ class EditSuperAdminSchool extends EditRecord
         return $admin;
     }
 
+    private function inactiveSchoolAdmin(): ?User
+    {
+        $school = $this->school();
+
+        if (! $school instanceof School) {
+            return null;
+        }
+
+        /** @var User|null $admin */
+        $admin = User::query()
+            ->where('school_id', $school->getKey())
+            ->where('status', UserStatus::Inactive)
+            ->whereHas('roles', fn ($query) => $query->where('name', SchoolAdminProvisioningService::ROLE))
+            ->first();
+
+        return $admin;
+    }
+
     private function recoverableSchoolAdmin(): ?User
     {
         $school = $this->school();
@@ -393,46 +558,21 @@ class EditSuperAdminSchool extends EditRecord
         $notification->send();
     }
 
-    private function notifyActivationLink(InitialSchoolAdminProvisioningResult $result): void
+    private function extractSetupToken(?string $setupUrl): ?string
     {
-        if (! $result->created || $result->activationUrl === null) {
-            Notification::make()
-                ->title('Administrateur déjà présent')
-                ->body('Un administrateur existe déjà pour cet établissement. Aucun doublon n’a été créé.')
-                ->warning()
-                ->send();
-
-            return;
+        if (! is_string($setupUrl) || $setupUrl === '') {
+            return null;
         }
 
-        Notification::make()
-            ->title('Lien d’activation')
-            ->body(
-                'Lien d’activation à usage unique valable 48 h : '.$result->activationUrl.
-                '. Transmettre ce lien de manière sécurisée. Aucun e-mail ni SMS n’a été envoyé.'.
-                ' Le compte restera inaccessible jusqu’à son activation. L’administrateur devra ensuite se connecter normalement.'
-            )
-            ->success()
-            ->send();
-    }
+        $path = (string) parse_url($setupUrl, PHP_URL_PATH);
+        $prefix = '/school-admin/setup/';
 
-    private function notifySetupLink(?string $url, bool $created): void
-    {
-        if ($url === null) {
-            Notification::make()
-                ->title('Administrateur déjà présent')
-                ->body('Un School Admin existe déjà pour cette école. Aucun doublon n\'a été créé.')
-                ->warning()
-                ->send();
-
-            return;
+        if (! str_starts_with($path, $prefix)) {
+            return null;
         }
 
-        Notification::make()
-            ->title($created ? 'Administrateur créé' : 'Lien de configuration généré')
-            ->body('Lien à usage unique valable 24 h : '.$url)
-            ->success()
-            ->persistent()
-            ->send();
+        $token = rawurldecode(substr($path, strlen($prefix)));
+
+        return $token !== '' ? $token : null;
     }
 }

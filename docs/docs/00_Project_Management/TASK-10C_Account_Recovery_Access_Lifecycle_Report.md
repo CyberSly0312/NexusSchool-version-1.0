@@ -320,3 +320,38 @@ Pendant cette session, aucune opération Git interdite n’a été effectuée : 
 - Le Pint global du dépôt n’a pas été rejoué pendant la session de vérification ; le contrôle retenu porte sur tous les fichiers PHP créés/modifiés, qui inclut Task 10C, et il est vert.
 - La suite complète finale n’est pas verte : `EXIT_CODE=1` avec un échec isolé dans `AcademicYearServiceTest > can search by name`, sans rapport avec Task 10C et vert en réexécution isolée. Les suites ciblées Task 10C et les suites connexes (gateway, API, provisionnement, rôles, isolation tenant) sont vertes ; aucune conclusion globale de stabilité de tout le dépôt ne doit être tirée de ce rapport.
 - Ce rapport ne constitue pas une déclaration de disponibilité en production (« production readiness ») : il documente uniquement le comportement implémenté et vérifié par les tests et outils ci-dessus.
+
+
+## 14. Clôture locale complémentaire — gestion du cycle de vie School Admin (interface Super Admin)
+
+### Périmètre livré (local)
+
+- Visibilité du statut du compte School Admin dans l’interface Super Admin (édition établissement + liste utilisateurs centraux) : En attente / Actif / Inactif / Suspendu.
+- Désactivation `Actif -> Inactif` (Super Admin uniquement, confirmation explicite, garde dernier admin actif, révocation des accès/sessions/jetons, audit).
+- Réactivation `Inactif -> Actif` uniquement (les comptes En attente/Suspendus ne sont pas réactivés par cette action ; révocation de sécurité des anciens accès ; audit).
+- Renvoi/génération d’un lien d’activation/configuration pour compte non suspendu (inclut En attente), via mécanisme existant à usage unique/hashé/expirable avec invalidation des liens précédents.
+- Réinitialisation mot de passe (compte actif) via flux sécurisé existant (lien à usage unique, affichage unique, pas de mot de passe choisi par le Super Admin).
+- Correction sécurité : suppression de l’exposition des liens/tokens setup/activation dans les notifications Filament (y compris persistantes) ; remise via la page centrale existante `central.capability.delivery` avec jeton en fragment `#jeton=` uniquement.
+
+### Fichiers modifiés/créés (ce périmètre)
+
+- Modifiés : `app/Domains/School/Services/SchoolAdminLifecycleService.php`, `app/Domains/School/Enums/SchoolAdminLifecycleFailure.php`, `app/Domains/System/Enums/AuditAction.php`, `app/Filament/Resources/SuperAdminSchoolResource/Pages/EditSuperAdminSchool.php`, `app/Filament/Resources/SuperAdminSchoolResource.php`, `app/Filament/Resources/CentralUserResource.php`, `app/Domains/AccountRecovery/Presentation/Http/CapabilityDeliveryController.php`, `tests/Feature/AccountRecovery/SchoolAdminLifecycleTest.php`.
+- Créé : `tests/Feature/Filament/SuperAdminSchoolLifecycleActionsTest.php`.
+- Non modifié : `.mimocode/.cron-lock` (préexistant).
+
+### Tests exécutés (résultats réels)
+
+- `php artisan test --compact tests/Feature/Filament/SuperAdminSchoolLifecycleActionsTest.php` : **8 passed (67 assertions)**.
+- `php artisan test --compact tests/Feature/AccountRecovery` : **36 passed (205 assertions)**.
+- `php artisan test --compact tests/Feature/Filament/UserResourceTest.php` : **7 passed (16 assertions)**.
+- Total ciblé : **51 passed (288 assertions)**.
+
+### Limites restantes (hors clôture)
+
+- Diagnostic du compte Debian production bloqué en attente d’accès production autorisé en lecture seule.
+- L’envoi automatique d’e-mails pour liens setup/reset reste une amélioration séparée (la remise manuelle sécurisée existante demeure).
+- Aucun déploiement production effectué.
+
+### Statut
+
+**READY FOR LOCAL DEVELOPMENT CLOSURE** (périmètre local validé ; hors production).

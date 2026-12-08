@@ -212,6 +212,12 @@ class CentralUserResource extends Resource
                         'director' => 'info',
                         default => 'gray',
                     }),
+                TextColumn::make('status')
+                    ->label('Statut')
+                    ->badge()
+                    ->formatStateUsing(fn ($state): string => $state instanceof \App\Domains\User\Enums\UserStatus ? $state->label() : (string) $state)
+                    ->color(fn ($state): string => $state instanceof \App\Domains\User\Enums\UserStatus ? $state->color() : 'gray')
+                    ->sortable(),
                 TextColumn::make('last_login_at')
                     ->label('Dernière connexion')
                     ->dateTime('d/m/Y H:i')

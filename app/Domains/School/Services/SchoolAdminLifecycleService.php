@@ -48,7 +48,7 @@ final class SchoolAdminLifecycleService
     {
         $actor = $this->resolveActor($command);
         $school = $this->resolveSchool($command);
-        $target = $this->resolveTarget($command, $school);
+        $target = $this->resolveActiveTarget($command, $school);
 
         if ($this->activeSchoolAdminCount($school) <= 1) {
             $this->reject($school, $target, $actor, SchoolAdminLifecycleFailure::LastActive, 'school_admin.suspension.last_active_rejected');
@@ -99,11 +99,117 @@ final class SchoolAdminLifecycleService
         }
     }
 
+    public function deactivate(SchoolAdminLifecycleCommand $command): SchoolAdminLifecycleResult
+    {
+        $actor = $this->resolveActor($command);
+        $school = $this->resolveSchool($command);
+        $target = $this->resolveActiveTarget($command, $school);
+
+        if ($this->activeSchoolAdminCount($school) <= 1) {
+            $this->reject($school, $target, $actor, SchoolAdminLifecycleFailure::LastActive, 'school_admin.deactivation.last_active_rejected');
+        }
+
+        try {
+            return DB::transaction(function () use ($actor, $school, $target): SchoolAdminLifecycleResult {
+                $freshTarget = User::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
+
+                if (! $freshTarget->isActive()) {
+                    throw new SchoolAdminLifecycleException(SchoolAdminLifecycleFailure::InvalidStatusTransition);
+                }
+
+                if ($this->activeSchoolAdminCount($school) <= 1) {
+                    throw new SchoolAdminLifecycleException(SchoolAdminLifecycleFailure::LastActive);
+                }
+
+                $freshTarget->status = UserStatus::Inactive;
+                $freshTarget->save();
+
+                $revocation = $this->revocationService->revoke(
+                    AccessRevocationCommand::forSuspension($freshTarget, (string) $school->getKey()),
+                );
+
+                $this->auditService->record([
+                    'school_id' => $school->getKey(),
+                    'auditable_type' => User::class,
+                    'auditable_id' => (string) $freshTarget->getKey(),
+                    'action' => AuditAction::AccessDeactivated->value,
+                    'event' => 'school_admin.access.deactivated',
+                    'description' => 'Accès de l’administrateur d’établissement désactivé sans suppression du compte.',
+                    'old_values' => ['status' => UserStatus::Active->value],
+                    'new_values' => [
+                        'status' => UserStatus::Inactive->value,
+                        'revocation' => $revocation->toAuditValues(),
+                    ],
+                    'user_id' => (string) $actor->getKey(),
+                    'user_type' => User::class,
+                ]);
+
+                return new SchoolAdminLifecycleResult($freshTarget->refresh(), $revocation);
+            });
+        } catch (SchoolAdminLifecycleException $exception) {
+            $this->auditRejection($school, $target, $actor, $exception->failure, 'school_admin.deactivation.rejected');
+
+            throw $exception;
+        } catch (Throwable) {
+            $this->auditRejection($school, $target, $actor, SchoolAdminLifecycleFailure::Persistence, 'school_admin.deactivation.failed');
+            throw new SchoolAdminLifecycleException(SchoolAdminLifecycleFailure::Persistence);
+        }
+    }
+
+    public function reactivate(SchoolAdminLifecycleCommand $command): SchoolAdminLifecycleResult
+    {
+        $actor = $this->resolveActor($command);
+        $school = $this->resolveSchool($command);
+        $target = $this->resolveInactiveTarget($command, $school);
+
+        try {
+            return DB::transaction(function () use ($actor, $school, $target): SchoolAdminLifecycleResult {
+                $freshTarget = User::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
+
+                if (! $freshTarget->isInactive()) {
+                    throw new SchoolAdminLifecycleException(SchoolAdminLifecycleFailure::InvalidStatusTransition);
+                }
+
+                $freshTarget->status = UserStatus::Active;
+                $freshTarget->save();
+
+                $revocation = $this->revocationService->revoke(
+                    AccessRevocationCommand::forAdministrativeReset($freshTarget, (string) $school->getKey()),
+                );
+
+                $this->auditService->record([
+                    'school_id' => $school->getKey(),
+                    'auditable_type' => User::class,
+                    'auditable_id' => (string) $freshTarget->getKey(),
+                    'action' => AuditAction::AccessReactivated->value,
+                    'event' => 'school_admin.access.reactivated',
+                    'description' => 'Compte administrateur d’établissement réactivé par un Super Admin.',
+                    'old_values' => ['status' => UserStatus::Inactive->value],
+                    'new_values' => [
+                        'status' => UserStatus::Active->value,
+                        'revocation' => $revocation->toAuditValues(),
+                    ],
+                    'user_id' => (string) $actor->getKey(),
+                    'user_type' => User::class,
+                ]);
+
+                return new SchoolAdminLifecycleResult($freshTarget->refresh(), $revocation);
+            });
+        } catch (SchoolAdminLifecycleException $exception) {
+            $this->auditRejection($school, $target, $actor, $exception->failure, 'school_admin.reactivation.rejected');
+
+            throw $exception;
+        } catch (Throwable) {
+            $this->auditRejection($school, $target, $actor, SchoolAdminLifecycleFailure::Persistence, 'school_admin.reactivation.failed');
+            throw new SchoolAdminLifecycleException(SchoolAdminLifecycleFailure::Persistence);
+        }
+    }
+
     public function replace(SchoolAdminReplacementCommand $command): SchoolAdminReplacementResult
     {
         $actor = $this->resolveActor($command);
         $school = $this->resolveSchool($command);
-        $target = $this->resolveTarget($command, $school);
+        $target = $this->resolveActiveTarget($command, $school);
 
         $email = Str::lower(trim($command->email));
         $firstName = trim($command->firstName);
@@ -241,7 +347,29 @@ final class SchoolAdminLifecycleService
         return $school;
     }
 
-    private function resolveTarget(SchoolAdminLifecycleCommand|SchoolAdminReplacementCommand $command, School $school): User
+    private function resolveActiveTarget(SchoolAdminLifecycleCommand|SchoolAdminReplacementCommand $command, School $school): User
+    {
+        $target = $this->resolveSchoolAdminTarget($command, $school);
+
+        if (! $target->isActive()) {
+            $this->reject($school, $target, null, SchoolAdminLifecycleFailure::Target, 'school_admin.lifecycle.target_rejected');
+        }
+
+        return $target;
+    }
+
+    private function resolveInactiveTarget(SchoolAdminLifecycleCommand $command, School $school): User
+    {
+        $target = $this->resolveSchoolAdminTarget($command, $school);
+
+        if (! $target->isInactive()) {
+            $this->reject($school, $target, null, SchoolAdminLifecycleFailure::InvalidStatusTransition, 'school_admin.lifecycle.status_transition_rejected');
+        }
+
+        return $target;
+    }
+
+    private function resolveSchoolAdminTarget(SchoolAdminLifecycleCommand|SchoolAdminReplacementCommand $command, School $school): User
     {
         /** @var User|null $target */
         $target = User::query()
@@ -251,7 +379,6 @@ final class SchoolAdminLifecycleService
 
         if (! $target instanceof User
             || $target->trashed()
-            || ! $target->isActive()
             || ! $target->hasRole(SchoolAdminProvisioningService::ROLE)) {
             $this->reject($school, $target, null, SchoolAdminLifecycleFailure::Target, 'school_admin.lifecycle.target_rejected');
         }

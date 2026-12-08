@@ -131,6 +131,26 @@ class SuperAdminSchoolResource extends Resource
                 ])
                 ->columns(2)
                 ->visible(fn (string $operation): bool => $operation === 'create'),
+
+            Section::make('Compte administrateur de l\'école')
+                ->description('Statut actuel du compte School Admin rattaché à cet établissement. Les actions de cycle de vie sont disponibles en haut de page.')
+                ->schema([
+                    Forms\Components\TextInput::make('school_admin_name_display')
+                        ->label('Nom')
+                        ->disabled()
+                        ->dehydrated(false),
+                    Forms\Components\TextInput::make('school_admin_email_display')
+                        ->label('Email')
+                        ->disabled()
+                        ->dehydrated(false),
+                    Forms\Components\TextInput::make('school_admin_status_display')
+                        ->label('Statut du compte')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->helperText('Statuts possibles : En attente, Actif, Inactif, Suspendu.'),
+                ])
+                ->columns(3)
+                ->visible(fn (string $operation): bool => $operation === 'edit'),
         ]);
     }
 

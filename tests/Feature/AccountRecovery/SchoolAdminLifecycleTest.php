@@ -253,3 +253,174 @@ test('api tokens of a suspended admin are rejected', function (): void {
 
     expect(app(OAuthService::class)->validateToken($apiToken->token))->toBeNull();
 });
+
+test('a super admin can deactivate an active school admin and access is revoked', function (): void {
+    secondAdminFor($this->schoolId);
+    lifecycleSessionFor($this->admin, 'deactivate-session');
+
+    $invitation = UserInvitation::issue($this->admin, UserInvitation::PURPOSE_SCHOOL_ADMIN_INITIAL, $this->superAdmin);
+    $setupToken = SchoolAdminSetupToken::create([
+        'school_id' => $this->schoolId,
+        'user_id' => $this->admin->getKey(),
+        'token_hash' => hash('sha256', 'setup-token-deactivate'),
+        'expires_at' => now()->addDay(),
+        'created_by' => $this->superAdmin->getKey(),
+    ]);
+
+    $result = app(SchoolAdminLifecycleService::class)->deactivate(new SchoolAdminLifecycleCommand(
+        $this->superAdmin,
+        $this->school,
+        (string) $this->admin->getKey(),
+    ));
+
+    expect($result->formerAdmin->status)->toBe(UserStatus::Inactive)
+        ->and($this->admin->fresh()->status)->toBe(UserStatus::Inactive)
+        ->and(User::withTrashed()->find($this->admin->getKey()))->not->toBeNull()
+        ->and($this->admin->fresh()->hasRole('school_admin'))->toBeTrue()
+        ->and(DB::table('sessions')->where('id', 'deactivate-session')->exists())->toBeFalse()
+        ->and($this->admin->fresh()->remember_token)->toBeNull()
+        ->and(UserInvitation::find($invitation->invitation->getKey())->isRevoked())->toBeTrue()
+        ->and($setupToken->fresh()->isUsed())->toBeTrue()
+        ->and(AuditLog::query()->where('action', AuditAction::AccessDeactivated->value)->where('auditable_id', $this->admin->getKey())->count())->toBe(1);
+});
+
+test('the last active school admin cannot be deactivated', function (): void {
+    try {
+        app(SchoolAdminLifecycleService::class)->deactivate(new SchoolAdminLifecycleCommand(
+            $this->superAdmin,
+            $this->school,
+            (string) $this->admin->getKey(),
+        ));
+        $this->fail('Le dernier administrateur actif ne doit pas être désactivé.');
+    } catch (SchoolAdminLifecycleException $exception) {
+        expect($exception->failure)->toBe(SchoolAdminLifecycleFailure::LastActive);
+    }
+
+    expect($this->admin->fresh()->status)->toBe(UserStatus::Active)
+        ->and(AuditLog::query()->where('action', AuditAction::SensitiveOperationRejected->value)->where('event', 'school_admin.deactivation.last_active_rejected')->count())->toBe(1);
+});
+
+test('a super admin can reactivate an inactive school admin', function (): void {
+    secondAdminFor($this->schoolId);
+
+    app(SchoolAdminLifecycleService::class)->deactivate(new SchoolAdminLifecycleCommand(
+        $this->superAdmin,
+        $this->school,
+        (string) $this->admin->getKey(),
+    ));
+
+    $result = app(SchoolAdminLifecycleService::class)->reactivate(new SchoolAdminLifecycleCommand(
+        $this->superAdmin,
+        $this->school,
+        (string) $this->admin->getKey(),
+    ));
+
+    expect($result->formerAdmin->status)->toBe(UserStatus::Active)
+        ->and($this->admin->fresh()->status)->toBe(UserStatus::Active)
+        ->and(AuditLog::query()->where('action', AuditAction::AccessReactivated->value)->where('auditable_id', $this->admin->getKey())->count())->toBe(1);
+});
+
+test('a pending school admin cannot be activated through reactivation', function (): void {
+    $this->admin->update(['status' => UserStatus::Pending]);
+
+    try {
+        app(SchoolAdminLifecycleService::class)->reactivate(new SchoolAdminLifecycleCommand(
+            $this->superAdmin,
+            $this->school,
+            (string) $this->admin->getKey(),
+        ));
+        $this->fail('Un compte en attente ne doit pas être réactivé par cette action.');
+    } catch (SchoolAdminLifecycleException $exception) {
+        expect($exception->failure)->toBe(SchoolAdminLifecycleFailure::InvalidStatusTransition);
+    }
+
+    expect($this->admin->fresh()->status)->toBe(UserStatus::Pending);
+});
+
+test('a suspended school admin cannot be reactivated through the inactive reactivation action', function (): void {
+    secondAdminFor($this->schoolId);
+
+    app(SchoolAdminLifecycleService::class)->suspend(new SchoolAdminLifecycleCommand(
+        $this->superAdmin,
+        $this->school,
+        (string) $this->admin->getKey(),
+    ));
+
+    try {
+        app(SchoolAdminLifecycleService::class)->reactivate(new SchoolAdminLifecycleCommand(
+            $this->superAdmin,
+            $this->school,
+            (string) $this->admin->getKey(),
+        ));
+        $this->fail('Un compte suspendu ne doit pas être réactivé par l’action Inactif -> Actif.');
+    } catch (SchoolAdminLifecycleException $exception) {
+        expect($exception->failure)->toBe(SchoolAdminLifecycleFailure::InvalidStatusTransition);
+    }
+
+    expect($this->admin->fresh()->status)->toBe(UserStatus::Suspended);
+});
+
+test('a non super admin cannot deactivate or reactivate a school admin', function (): void {
+    secondAdminFor($this->schoolId);
+    $teacher = makeRoleUser($this->schoolId, 'teacher');
+
+    try {
+        app(SchoolAdminLifecycleService::class)->deactivate(new SchoolAdminLifecycleCommand(
+            $teacher,
+            $this->school,
+            (string) $this->admin->getKey(),
+        ));
+        $this->fail('Un enseignant ne doit pas pouvoir désactiver un administrateur.');
+    } catch (SchoolAdminLifecycleException $exception) {
+        expect($exception->failure)->toBe(SchoolAdminLifecycleFailure::Actor);
+    }
+
+    $this->admin->update(['status' => UserStatus::Inactive]);
+
+    try {
+        app(SchoolAdminLifecycleService::class)->reactivate(new SchoolAdminLifecycleCommand(
+            $teacher,
+            $this->school,
+            (string) $this->admin->getKey(),
+        ));
+        $this->fail('Un enseignant ne doit pas pouvoir réactiver un administrateur.');
+    } catch (SchoolAdminLifecycleException $exception) {
+        expect($exception->failure)->toBe(SchoolAdminLifecycleFailure::Actor);
+    }
+
+    expect($this->admin->fresh()->status)->toBe(UserStatus::Inactive);
+});
+
+test('deactivate and reactivate are tenant isolated', function (): void {
+    $otherId = makeTenant('Other Lifecycle School 2', 'active', 'lifecycle-other2.nexusschool.test');
+    makeRoleUser($otherId, 'school_admin');
+    $otherAdmin = User::query()->where('school_id', $otherId)->whereHas('roles', fn ($q) => $q->where('name', 'school_admin'))->firstOrFail();
+
+    try {
+        app(SchoolAdminLifecycleService::class)->deactivate(new SchoolAdminLifecycleCommand(
+            $this->superAdmin,
+            $this->school,
+            (string) $otherAdmin->getKey(),
+        ));
+        $this->fail('Un administrateur d’une autre école ne doit pas être ciblé.');
+    } catch (SchoolAdminLifecycleException $exception) {
+        expect($exception->failure)->toBe(SchoolAdminLifecycleFailure::Target);
+    }
+
+    expect($otherAdmin->fresh()->status)->toBe(UserStatus::Active);
+});
+
+test('a pending school admin can receive a fresh activation setup link', function (): void {
+    $this->admin->update(['status' => UserStatus::Pending]);
+
+    $result = app(\App\Domains\School\Services\SchoolAdminProvisioningService::class)->issueSetupLink(
+        $this->school,
+        $this->superAdmin,
+    );
+
+    expect($result->created)->toBeFalse()
+        ->and($result->setupUrl)->toContain('/school-admin/setup/')
+        ->and($result->setupUrl)->toContain('lifecycle.nexusschool.test')
+        ->and($this->admin->fresh()->status)->toBe(UserStatus::Pending)
+        ->and(SchoolAdminSetupToken::query()->where('user_id', $this->admin->getKey())->whereNull('used_at')->count())->toBe(1);
+});
