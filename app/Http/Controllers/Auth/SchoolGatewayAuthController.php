@@ -97,6 +97,10 @@ final class SchoolGatewayAuthController
             return redirect()->route('school.gateway.login');
         }
 
+        if ($user->must_change_password) {
+            return redirect()->route('school.account.password.change-required');
+        }
+
         $panels = $this->panelAccessRegistry->authorizedPanelsFor($user);
 
         if ($panels === []) {
@@ -123,6 +127,10 @@ final class SchoolGatewayAuthController
 
         if (! $user instanceof User) {
             return redirect()->route('school.gateway.login');
+        }
+
+        if ($user->must_change_password) {
+            return redirect()->route('school.account.password.change-required');
         }
 
         $validated = $request->validate([
@@ -175,6 +183,10 @@ final class SchoolGatewayAuthController
             throw ValidationException::withMessages([
                 'email' => 'Ce compte n’est pas actif.',
             ]);
+        }
+
+        if ($user->must_change_password) {
+            return redirect()->route('school.account.password.change-required');
         }
 
         $panels = $this->panelAccessRegistry->authorizedPanelsFor($user);

@@ -78,6 +78,7 @@ final class UserPasswordChangeService
                 $fresh = User::query()->whereKey($actor->getKey())->lockForUpdate()->firstOrFail();
 
                 $fresh->password = Hash::make($command->newPassword);
+                $fresh->must_change_password = false;
                 $fresh->save();
 
                 $revocation = $this->revocationService->revoke(

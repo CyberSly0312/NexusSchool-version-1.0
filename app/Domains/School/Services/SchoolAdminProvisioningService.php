@@ -271,6 +271,7 @@ class SchoolAdminProvisioningService
                 'password' => $password,
                 'status' => $wasPending ? UserStatus::Active : $user->status,
                 'email_verified_at' => $user->email_verified_at ?? now(),
+                'must_change_password' => false,
             ])->save();
 
             $token->forceFill(['used_at' => now()])->save();

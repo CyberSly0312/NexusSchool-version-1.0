@@ -216,6 +216,7 @@ final class SchoolAdminPasswordResetService
                 }
 
                 $freshTarget->password = Hash::make($command->password);
+                $freshTarget->must_change_password = false;
                 $freshTarget->save();
 
                 $revocation = $this->revocationService->revoke(

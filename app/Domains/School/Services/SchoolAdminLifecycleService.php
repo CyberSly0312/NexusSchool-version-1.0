@@ -8,6 +8,7 @@ use App\Domains\School\DTOs\SchoolAdminLifecycleCommand;
 use App\Domains\School\DTOs\SchoolAdminLifecycleResult;
 use App\Domains\School\DTOs\SchoolAdminReplacementCommand;
 use App\Domains\School\DTOs\SchoolAdminReplacementResult;
+use App\Domains\School\DTOs\SchoolAdminTemporaryPasswordResult;
 use App\Domains\School\Enums\SchoolAdminLifecycleFailure;
 use App\Domains\School\Exceptions\SchoolAdminLifecycleException;
 use App\Domains\School\Models\School;
@@ -16,12 +17,14 @@ use App\Domains\System\Services\AuditService;
 use App\Domains\User\DTOs\AccessRevocationCommand;
 use App\Domains\User\DTOs\AccountProvisioningCommand;
 use App\Domains\User\DTOs\AccountProvisioningContext;
+use App\Domains\User\Enums\AccessRevocationTrigger;
 use App\Domains\User\Enums\UserStatus;
 use App\Domains\User\Exceptions\AccountProvisioningException;
 use App\Domains\User\Services\AccountProvisioningService;
 use App\Domains\User\Services\UserAccessRevocationService;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Spatie\Permission\Models\Role;
 use Throwable;
@@ -42,6 +45,70 @@ final class SchoolAdminLifecycleService
         private readonly SchoolAdminPermissionGrantService $permissionGrantService,
         private readonly AuditService $auditService,
     ) {
+    }
+
+    /**
+     * Generate a temporary password for an existing School Admin.
+     *
+     * The plaintext is returned once to the caller and never persisted/audited.
+     * The target must change password on next successful authentication.
+     */
+    public function issueTemporaryPassword(SchoolAdminLifecycleCommand $command): SchoolAdminTemporaryPasswordResult
+    {
+        $actor = $this->resolveActor($command);
+        $school = $this->resolveSchool($command);
+
+        try {
+            return DB::transaction(function () use ($actor, $school, $command): SchoolAdminTemporaryPasswordResult {
+                $target = $this->resolveTemporaryPasswordTarget($command, $school);
+
+                $plainPassword = $this->generateTemporaryPassword();
+                $wasStatus = $target->status;
+
+                $target->forceFill([
+                    'password' => Hash::make($plainPassword),
+                    'must_change_password' => true,
+                    // Pending/Inactive accounts must be able to authenticate with
+                    // the temporary password; suspended accounts are rejected above.
+                    'status' => $target->isSuspended() ? $target->status : UserStatus::Active,
+                ])->save();
+
+                $this->revocationService->revoke(new AccessRevocationCommand(
+                    user: $target,
+                    trigger: AccessRevocationTrigger::TemporaryPasswordIssued,
+                    revokeSessions: true,
+                    revokeRememberToken: true,
+                    revokeApiTokens: true,
+                    revokeInvitations: true,
+                    revokePermissionCache: true,
+                    expectedSchoolId: (string) $school->getKey(),
+                ));
+
+                $this->auditService->record([
+                    'school_id' => $school->getKey(),
+                    'auditable_type' => User::class,
+                    'auditable_id' => (string) $target->getKey(),
+                    'action' => AuditAction::PasswordResetRequested->value,
+                    'event' => 'school_admin.temporary_password.issued',
+                    'description' => 'Mot de passe temporaire généré pour l’administrateur d’établissement. Le changement de mot de passe sera exigé à la prochaine connexion.',
+                    'new_values' => [
+                        'target_email' => $target->email,
+                        'role' => SchoolAdminProvisioningService::ROLE,
+                        'must_change_password' => true,
+                        'previous_status' => $wasStatus->value,
+                        'status' => $target->status->value,
+                    ],
+                    'user_id' => (string) $actor->getKey(),
+                    'user_type' => User::class,
+                ]);
+
+                return new SchoolAdminTemporaryPasswordResult($target->refresh(), $plainPassword);
+            });
+        } catch (SchoolAdminLifecycleException $exception) {
+            throw $exception;
+        } catch (Throwable) {
+            $this->reject($school, null, $actor, SchoolAdminLifecycleFailure::Persistence, 'school_admin.temporary_password.failed');
+        }
     }
 
     public function suspend(SchoolAdminLifecycleCommand $command): SchoolAdminLifecycleResult
@@ -345,6 +412,23 @@ final class SchoolAdminLifecycleService
         }
 
         return $school;
+    }
+
+    private function resolveTemporaryPasswordTarget(SchoolAdminLifecycleCommand $command, School $school): User
+    {
+        $target = $this->resolveSchoolAdminTarget($command, $school);
+
+        if ($target->isSuspended()) {
+            $this->reject($school, $target, null, SchoolAdminLifecycleFailure::InvalidStatusTransition, 'school_admin.temporary_password.target_rejected');
+        }
+
+        return $target;
+    }
+
+    private function generateTemporaryPassword(): string
+    {
+        // 16 chars, URL/typing safe, enough entropy for a one-time temporary credential.
+        return Str::password(16, true, true, false, false);
     }
 
     private function resolveActiveTarget(SchoolAdminLifecycleCommand|SchoolAdminReplacementCommand $command, School $school): User

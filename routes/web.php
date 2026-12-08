@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Domains\AccountRecovery\Presentation\Http\CapabilityDeliveryController;
+use App\Http\Controllers\TemporaryPasswordDeliveryController;
 use App\Http\Middleware\EnsureCentralDomain;
 use Illuminate\Support\Facades\Route;
 
@@ -18,3 +19,7 @@ use Illuminate\Support\Facades\Route;
 Route::middleware(['web', EnsureCentralDomain::class, 'auth'])
     ->get('/admin/remise-lien/{school}/{user}', CapabilityDeliveryController::class)
     ->name('central.capability.delivery');
+
+Route::middleware(['web', EnsureCentralDomain::class, 'auth'])
+    ->get('/admin/mot-de-passe-temporaire/{school}/{user}', TemporaryPasswordDeliveryController::class)
+    ->name('central.temporary-password.delivery');

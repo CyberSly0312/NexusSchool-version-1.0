@@ -6,6 +6,7 @@ use App\Domains\AccountRecovery\Presentation\Http\SchoolAdminPasswordResetContro
 use App\Domains\School\Presentation\Http\SchoolAccessPortalController;
 use App\Domains\School\Presentation\Http\SchoolAdminSetupController;
 use App\Domains\User\Presentation\Http\AccountInvitationActivationController;
+use App\Http\Controllers\Auth\ForcedPasswordChangeController;
 use App\Http\Controllers\Auth\SchoolGatewayAuthController;
 use App\Http\Middleware\InitializeTenancyForSchoolSetup;
 use Illuminate\Support\Facades\Route;
@@ -53,6 +54,12 @@ Route::middleware([
     Route::get('/login', [SchoolGatewayAuthController::class, 'showLogin'])->name('school.gateway.login');
     Route::post('/login', [SchoolGatewayAuthController::class, 'login'])->middleware('throttle:20,1')->name('school.gateway.login.submit');
     Route::post('/logout', [SchoolGatewayAuthController::class, 'logout'])->name('school.gateway.logout');
+
+    Route::get('/changer-mot-de-passe-obligatoire', [ForcedPasswordChangeController::class, 'show'])
+        ->name('school.account.password.change-required');
+    Route::post('/changer-mot-de-passe-obligatoire', [ForcedPasswordChangeController::class, 'store'])
+        ->middleware('throttle:10,1')
+        ->name('school.account.password.change-required.store');
 
     Route::get('/panel-select', [SchoolGatewayAuthController::class, 'selectPanel'])->name('school.gateway.select-panel');
     Route::post('/panel-select', [SchoolGatewayAuthController::class, 'enterPanel'])->name('school.gateway.enter-panel');

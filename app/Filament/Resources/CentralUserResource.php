@@ -20,6 +20,11 @@ use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Filament\Notifications\Notification;
+use App\Domains\School\DTOs\SchoolAdminLifecycleCommand;
+use App\Domains\School\Exceptions\SchoolAdminLifecycleException;
+use App\Domains\School\Services\SchoolAdminLifecycleService;
+use App\Domains\User\Enums\UserStatus;
 use Illuminate\Support\Facades\DB;
 use Spatie\Permission\Models\Role;
 
@@ -233,6 +238,63 @@ class CentralUserResource extends Resource
             ])
             ->actions([
                 \Filament\Actions\EditAction::make(),
+                \Filament\Actions\Action::make('issue_school_admin_temporary_password')
+                    ->label('Mot de passe temporaire')
+                    ->icon('heroicon-o-key')
+                    ->color('gray')
+                    ->requiresConfirmation()
+                    ->modalHeading('Générer un mot de passe temporaire')
+                    ->modalDescription('Un nouveau mot de passe temporaire sécurisé sera généré pour cet administrateur d’établissement. Le mot de passe précédent sera invalidé, les sessions actives seront révoquées, et le mot de passe sera affiché une seule fois. À la prochaine connexion, l’administrateur devra le remplacer avant d’accéder à l’espace école.')
+                    ->visible(function (User $record): bool {
+                        $actor = auth()->user();
+
+                        return $actor instanceof User
+                            && $actor->isActive()
+                            && $actor->hasRole('super_admin')
+                            && ! $record->trashed()
+                            && $record->school_id !== null
+                            && $record->hasRole('school_admin')
+                            && in_array($record->status, [UserStatus::Pending, UserStatus::Active, UserStatus::Inactive], true);
+                    })
+                    ->action(function (User $record, $livewire): void {
+                        $actor = auth()->user();
+
+                        if (! $actor instanceof User || ! $actor->isActive() || ! $actor->hasRole('super_admin')) {
+                            Notification::make()->title('Action impossible')->body('Le mot de passe temporaire n’a pas pu être généré.')->danger()->send();
+                            return;
+                        }
+
+                        $school = School::query()->find($record->school_id);
+                        if (! $school instanceof School) {
+                            Notification::make()->title('Action impossible')->body('L’établissement associé à ce compte est introuvable.')->danger()->send();
+                            return;
+                        }
+
+                        try {
+                            $result = app(SchoolAdminLifecycleService::class)->issueTemporaryPassword(
+                                new SchoolAdminLifecycleCommand($actor, $school, (string) $record->getKey()),
+                            );
+                        } catch (SchoolAdminLifecycleException $exception) {
+                            Notification::make()->title('Action refusée')->body($exception->getMessage())->danger()->send();
+                            return;
+                        } catch (\Throwable) {
+                            Notification::make()->title('Action impossible')->body('Le mot de passe temporaire n’a pas pu être généré. Aucune modification n’a été conservée.')->danger()->send();
+                            return;
+                        }
+
+                        session()->put('temporary_password_payload', [
+                            'school_id' => (string) $school->getKey(),
+                            'user_id' => (string) $result->user->getKey(),
+                            'user_email' => (string) $result->user->email,
+                            'school_name' => (string) $school->name,
+                            'password' => $result->plainPassword,
+                        ]);
+
+                        $livewire->redirect(route('central.temporary-password.delivery', [
+                            'school' => $school->getKey(),
+                            'user' => $result->user->getKey(),
+                        ], false));
+                    }),
             ])
             ->bulkActions([
                 \Filament\Actions\DeleteBulkAction::make(),

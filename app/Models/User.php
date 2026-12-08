@@ -39,6 +39,7 @@ class User extends Authenticatable implements FilamentUser, HasName
         'phone',
         'avatar',
         'password',
+        'must_change_password',
         'status',
         'last_login_at',
     ];
@@ -63,6 +64,7 @@ class User extends Authenticatable implements FilamentUser, HasName
             'email_verified_at' => 'datetime',
             'last_login_at' => 'datetime',
             'password' => 'hashed',
+            'must_change_password' => 'boolean',
             'status' => UserStatus::class,
         ];
     }

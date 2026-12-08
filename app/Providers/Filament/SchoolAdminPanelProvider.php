@@ -165,6 +165,7 @@ class SchoolAdminPanelProvider extends PanelProvider
             ])
             ->authMiddleware([
                 \Filament\Http\Middleware\Authenticate::class,
+                \App\Http\Middleware\EnsurePasswordIsChanged::class,
             ]);
     }
 }
