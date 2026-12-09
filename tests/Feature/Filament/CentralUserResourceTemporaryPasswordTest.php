@@ -141,5 +141,27 @@ test('central user action generates temporary password via existing service and 
     }
 });
 
+test('central user edit and list show temporary password action for inactive school admin', function (): void {
+    $admin = makeManagedUser($this->schoolId, 'school_admin', UserStatus::Inactive);
+
+    Livewire::test(EditCentralUser::class, ['record' => $admin->getKey()])
+        ->assertActionVisible('issue_school_admin_temporary_password');
+
+    Livewire::test(ListCentralUsers::class)
+        ->assertTableActionVisible('issue_school_admin_temporary_password', $admin);
+});
+
+test('temporary password action is not available for soft-deleted school admin in list and is rejected by service', function (): void {
+    $admin = makeManagedUser($this->schoolId, 'school_admin', UserStatus::Active);
+    $admin->delete();
+
+    Livewire::test(ListCentralUsers::class)
+        ->assertCanNotSeeTableRecords([$admin]);
+
+    expect(fn () => app(\App\Domains\School\Services\SchoolAdminLifecycleService::class)->issueTemporaryPassword(
+        new \App\Domains\School\DTOs\SchoolAdminLifecycleCommand($this->superAdmin, $this->school, (string) $admin->getKey()),
+    ))->toThrow(\App\Domains\School\Exceptions\SchoolAdminLifecycleException::class);
+});
+
 // Unauthorized invocation is blocked server-side by SchoolAdminLifecycleService
 // (tests/Feature/AccountRecovery/SchoolAdminTemporaryPasswordTest.php covers actor/tenant/suspended rejection).

@@ -239,3 +239,15 @@ test('temporary password issuance rejects deleted school admin account', functio
         new \App\Domains\School\DTOs\SchoolAdminLifecycleCommand($this->superAdmin, $this->school, (string) $target->getKey()),
     ))->toThrow(\App\Domains\School\Exceptions\SchoolAdminLifecycleException::class);
 });
+
+
+test('super admin can generate temporary password for an inactive school admin and account becomes active', function (): void {
+    $target = makeTempPwdSchoolAdmin($this->schoolId, UserStatus::Inactive);
+    $plain = issueTempPwd($this->superAdmin, $this->school, $target);
+    $target->refresh();
+
+    expect($plain)->not->toBeEmpty()
+        ->and($target->status)->toBe(UserStatus::Active)
+        ->and($target->must_change_password)->toBeTrue()
+        ->and(Hash::check($plain, $target->password))->toBeTrue();
+});

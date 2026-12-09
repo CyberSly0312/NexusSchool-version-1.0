@@ -51,10 +51,14 @@ class CentralUserResource extends Resource
         return $schema->schema([
             Section::make('Informations personnelles')
                 ->schema([
-                    Forms\Components\TextInput::make('name')
-                        ->label('Nom complet')
+                    Forms\Components\TextInput::make('first_name')
+                        ->label('Prénom')
                         ->required()
-                        ->maxLength(255),
+                        ->maxLength(100),
+                    Forms\Components\TextInput::make('last_name')
+                        ->label('Nom')
+                        ->required()
+                        ->maxLength(100),
                     Forms\Components\TextInput::make('email')
                         ->label('Email')
                         ->email()
@@ -192,10 +196,10 @@ class CentralUserResource extends Resource
     {
         return $table
             ->columns([
-                TextColumn::make('name')
+                TextColumn::make('full_name')
                     ->label('Nom')
-                    ->searchable()
-                    ->sortable(),
+                    ->searchable(['first_name', 'last_name'])
+                    ->sortable(['last_name', 'first_name']),
                 TextColumn::make('email')
                     ->label('Email')
                     ->searchable()
