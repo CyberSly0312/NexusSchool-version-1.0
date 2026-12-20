@@ -1,3 +1,24 @@
+cd /var/www/html/NexusSchool-version-1.0
+
+echo "===== SUPER ADMIN PANEL PROVIDER ====="
+sed -n '1,180p' app/Providers/Filament/SuperAdminPanelProvider.php
+
+echo "===== CENTRAL DOMAINS LOADED BY LARAVEL ====="
+php artisan tinker --execute="dump(config('tenancy.central_domains'));"
+
+echo "===== RELEVANT ENV SETTINGS (NO SECRETS) ====="
+grep -nE '^(APP_ENV|APP_URL|CENTRAL_DOMAINS|TENANT_BASE_DOMAIN)=' .env
+
+echo "===== BOOTSTRAP MIDDLEWARE ====="
+sed -n '1,100p' bootstrap/app.php
+
+
+
+
+
+
+
+
 
 ollama@debian:/var/www/html/NexusSchool-version-1.0$ echo "===== ENSURE CENTRAL DOMAIN ====="
 find app -name 'EnsureCentralDomain.php' -exec cat {} \;
