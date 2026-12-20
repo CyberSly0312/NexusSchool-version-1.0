@@ -15,6 +15,8 @@ sed -n '1,100p' bootstrap/app.php
 
 
 
+CENTRAL_DOMAINS=100.86.117.84,127.0.0.1,localhost,nexusschool.com,www.nexusschool.com,nexusschool.test,www.nexusschool.test
+
 
 
 
